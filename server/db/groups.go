@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type Group struct {
@@ -90,16 +91,17 @@ type GroupMemberWithUsername struct {
 }
 
 type GroupInvitation struct {
-	ID      uint `gorm:"primaryKey"`
-	GroupID uint
-	UserID  uint
-	Role    string
-	State   string // e.g., "pending", "accepted", "declined"
+	ID          uint `gorm:"primaryKey"`
+	GroupID     uint
+	UserID      uint
+	Role        string
+	InvitedByID uint `gorm:"not null;default:0"`
 
-	Username         string `gorm:"->;-:migration"`
-	RealmName        string `gorm:"->;-:migration"`
-	GroupName        string `gorm:"->;-:migration"`
-	GroupDescription string `gorm:"->;-:migration"`
+	Username          string `gorm:"->;-:migration"`
+	InvitedByUsername string `gorm:"->;-:migration"`
+	RealmName         string `gorm:"->;-:migration"`
+	GroupName         string `gorm:"->;-:migration"`
+	GroupDescription  string `gorm:"->;-:migration"`
 }
 
 func initGroups() error {
@@ -153,6 +155,21 @@ func GetGroupsByUserID(userID uint) ([]Group, error) {
 
 func DeleteGroup(groupID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		if err := lockGroupTransaction(tx, groupID); err != nil {
+			return err
+		}
+
+		// Refuse if the group still has VMs or nets, also those covered only
+		// by the admin's row
+		used, _, err := getUsedAndMaxResourcesForGroupID(tx, groupID)
+		if err != nil {
+			return fmt.Errorf("failed to get group resources: %w", err)
+		}
+
+		if used.Cores > 0 || used.RAM > 0 || used.Disk > 0 || used.Nets > 0 {
+			return ErrResourcesInUse
+		}
+
 		// Delete all invitations for the group
 		if err := tx.Delete(&GroupInvitation{}, "group_id = ?", groupID).Error; err != nil {
 			return fmt.Errorf("failed to delete group invitations: %w", err)
@@ -166,38 +183,20 @@ func DeleteGroup(groupID uint) error {
 		// Find all group resources and return them to users
 		var resources []GroupResource
 
-		err := tx.Model(&GroupResource{}).
+		err = tx.Model(&GroupResource{}).
 			Where("group_id = ?", groupID).
 			Find(&resources).Error
 		if err != nil {
 			return fmt.Errorf("failed to retrieve group resources: %w", err)
 		}
 
-		adminID, err := getAdminIDTransaction(tx)
-		if err != nil {
-			return fmt.Errorf("failed to get admin user ID during resource revocation: %w", err)
-		}
-
+		// Every row is deleted. The admin's row (the net given to the
+		// group) goes back to nobody
 		for _, r := range resources {
-			if r.UserID == adminID {
-				// Admin user, skip
-				continue
-			}
-
-			err = tx.Model(&User{Model: gorm.Model{ID: r.UserID}}).
-				UpdateColumns(map[string]interface{}{
-					"max_cores": gorm.Expr("max_cores + ?", r.Cores),
-					"max_ram":   gorm.Expr("max_ram + ?", r.RAM),
-					"max_disk":  gorm.Expr("max_disk + ?", r.Disk),
-				}).Error
+			err = revokeGroupResourcesTransaction(tx, groupID, r.UserID)
 			if err != nil {
 				return fmt.Errorf("failed to return resources to user: %w", err)
 			}
-		}
-
-		err = tx.Where("group_id = ?", groupID).Delete(&GroupResource{}).Error
-		if err != nil {
-			return fmt.Errorf("failed to delete group resources: %w", err)
 		}
 
 		// Delete the group
@@ -263,8 +262,9 @@ func GetGroupsWithInvitationByUserID(userID uint) ([]GroupInvitation, error) {
 
 	err := db.Table("group_invitations as gi").
 		Joins("JOIN groups ON groups.id = gi.group_id JOIN users ON users.id = gi.user_id").
-		Select("gi.id, gi.group_id, groups.name as group_name, groups.description as group_description, gi.role, gi.state, users.username as username").
-		Where("gi.user_id = ? AND state = ?", userID, "pending").
+		Joins("JOIN users AS inviters ON inviters.id = gi.invited_by_id").
+		Select("gi.id, gi.group_id, groups.name as group_name, groups.description as group_description, gi.role, users.username as username, gi.invited_by_id, inviters.username as invited_by_username").
+		Where("gi.user_id = ?", userID).
 		Scan(&invitations).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve group invitations: %w", err)
@@ -274,14 +274,15 @@ func GetGroupsWithInvitationByUserID(userID uint) ([]GroupInvitation, error) {
 }
 
 func DeclineGroupInvitation(invitationID, userID uint) error {
-	err := db.Model(&GroupInvitation{}).Where("user_id = ? AND id = ? AND state = ?", userID, invitationID, "pending").
-		Update("state", "declined").Error
-	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil // No pending invitation found, nothing to do
-		}
+	result := db.Where("user_id = ? AND id = ?", userID, invitationID).
+		Delete(&GroupInvitation{})
+	if result.Error != nil {
+		return fmt.Errorf("failed to decline invitation: %w", result.Error)
+	}
 
-		return fmt.Errorf("failed to decline invitation: %w", err)
+	// No pending invitation of this user with this id
+	if result.RowsAffected == 0 {
+		return ErrNotFound
 	}
 
 	return nil
@@ -291,7 +292,7 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var invitation GroupInvitation
 
-		err := tx.Where("user_id = ? AND id = ? AND state = ?", userID, invitationID, "pending").First(&invitation).Error
+		err := tx.Where("user_id = ? AND id = ?", userID, invitationID).First(&invitation).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
@@ -300,9 +301,20 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 			return fmt.Errorf("failed to find invitation: %w", err)
 		}
 
-		err = tx.Model(&invitation).Update("state", "accepted").Error
+		err = lockGroupTransaction(tx, invitation.GroupID)
 		if err != nil {
-			return fmt.Errorf("failed to update invitation state: %w", err)
+			return err
+		}
+
+		// The invitation was read before the lock: it may have been accepted
+		// or revoked in the meantime
+		result := tx.Where("id = ?", invitation.ID).Delete(&GroupInvitation{})
+		if result.Error != nil {
+			return fmt.Errorf("failed to delete invitation: %w", result.Error)
+		}
+
+		if result.RowsAffected != 1 {
+			return ErrNotFound
 		}
 
 		userGroup := UserGroup{
@@ -316,15 +328,21 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 			return fmt.Errorf("failed to add user to group: %w", err)
 		}
 
-		// If the members are now more than 1 and there is no
-		// admin group resource, we allocate a new net.
-		var count int64
+		// A group with more than one member gets one net from the admin.
+		// If the admin row does not exist we create it with that net. If it
+		// exists and the group just went from one member to two, we add the
+		// net that RemoveUserFromGroup took back when the group went to one
+		var numberOfMembers int64
 
 		err = tx.Model(&UserGroup{}).
 			Where("group_id = ?", invitation.GroupID).
-			Count(&count).Error
+			Count(&numberOfMembers).Error
 		if err != nil {
 			return fmt.Errorf("failed to count group members: %w", err)
+		}
+
+		if numberOfMembers < 2 {
+			return nil
 		}
 
 		adminID, err := getAdminIDTransaction(tx)
@@ -332,26 +350,32 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 			return fmt.Errorf("failed to get admin user ID: %w", err)
 		}
 
-		if count > 1 {
-			var adminResource GroupResource
+		var adminResource GroupResource
 
-			err = tx.Where(&GroupResource{GroupID: invitation.GroupID, UserID: adminID}).
-				First(&adminResource).Error
-			if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-				return fmt.Errorf("failed to check admin group resource: %w", err)
-			} else if errors.Is(err, gorm.ErrRecordNotFound) {
-				res := GroupResource{
-					GroupID: invitation.GroupID,
-					UserID:  adminID,
-					ResourcesWithNets: ResourcesWithNets{
-						Nets: 1, // Allocate 1 net from admin to the group by default
-					},
-				}
-				if err := tx.Create(&res).Error; err != nil {
-					return fmt.Errorf("failed to allocate default resources to group: %w", err)
-				}
+		err = tx.Where(&GroupResource{GroupID: invitation.GroupID, UserID: adminID}).
+			First(&adminResource).Error
+
+		switch {
+		case errors.Is(err, gorm.ErrRecordNotFound):
+			res := GroupResource{
+				GroupID: invitation.GroupID,
+				UserID:  adminID,
+				ResourcesWithNets: ResourcesWithNets{
+					Nets: 1, // Allocate 1 net from admin to the group by default
+				},
 			}
-			// Admin resource exists, nothing to do
+			if err := tx.Create(&res).Error; err != nil {
+				return fmt.Errorf("failed to allocate default resources to group: %w", err)
+			}
+		case err != nil:
+			return fmt.Errorf("failed to check admin group resource: %w", err)
+		case numberOfMembers == 2:
+			adminResource.Nets++
+
+			err = tx.Save(&adminResource).Error
+			if err != nil {
+				return fmt.Errorf("failed to add net to admin group resource: %w", err)
+			}
 		}
 
 		return nil
@@ -375,8 +399,9 @@ func GetPendingGroupInvitationsByGroupID(groupID uint) ([]GroupInvitation, error
 	err := db.Table("group_invitations as gi").
 		Joins("JOIN users ON users.id = gi.user_id").
 		Joins("JOIN realms ON users.realm_id = realms.id").
-		Select("gi.id, gi.group_id, users.username as username, gi.role, gi.state, realms.name as realm_name").
-		Where("gi.group_id = ? AND gi.state = ?", groupID, "pending").
+		Joins("JOIN users AS inviters ON inviters.id = gi.invited_by_id").
+		Select("gi.id, gi.group_id, users.username as username, gi.role, realms.name as realm_name, gi.invited_by_id, inviters.username as invited_by_username").
+		Where("gi.group_id = ?", groupID).
 		Scan(&invitations).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve group invitations: %w", err)
@@ -385,18 +410,43 @@ func GetPendingGroupInvitationsByGroupID(groupID uint) ([]GroupInvitation, error
 	return invitations, nil
 }
 
-func InviteUserToGroup(userID, groupID uint, role string) error {
+func InviteUserToGroup(userID, groupID, invitedByID uint, role string) error {
 	invitation := GroupInvitation{
-		UserID:  userID,
-		GroupID: groupID,
-		Role:    role,
-		State:   "pending",
+		UserID:      userID,
+		GroupID:     groupID,
+		Role:        role,
+		InvitedByID: invitedByID,
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
+		// The lock makes parallel invites for the same group wait, so the
+		// count below sees the invitation of the one that came first
+		err := lockGroupTransaction(tx, groupID)
+		if err != nil {
+			return err
+		}
+
+		// The role is read under the lock, so a removal of the author cannot
+		// happen between this check and the insert
+		var author UserGroup
+
+		err = tx.Where("user_id = ? AND group_id = ?", invitedByID, groupID).First(&author).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrForbidden
+			}
+
+			return fmt.Errorf("failed to get role of the author: %w", err)
+		}
+
+		// An owner invites members and admins, an admin invites only members
+		if author.Role != "owner" && (author.Role != "admin" || role != "member") {
+			return ErrForbidden
+		}
+
 		var count int64
 
-		err := tx.Model(&GroupInvitation{}).Where("user_id = ? AND group_id = ? AND state = ?", userID, groupID, "pending").Count(&count).Error
+		err = tx.Model(&GroupInvitation{}).Where("user_id = ? AND group_id = ?", userID, groupID).Count(&count).Error
 		if err != nil {
 			return fmt.Errorf("failed to check existing invitations: %w", err)
 		}
@@ -405,7 +455,7 @@ func InviteUserToGroup(userID, groupID uint, role string) error {
 			return ErrAlreadyExists
 		}
 
-		err = db.Create(&invitation).Error
+		err = tx.Create(&invitation).Error
 		if err != nil {
 			return fmt.Errorf("failed to create group invitation: %w", err)
 		}
@@ -416,8 +466,16 @@ func InviteUserToGroup(userID, groupID uint, role string) error {
 	return err
 }
 
-func RevokeGroupInvitationToUser(inviteID, groupID uint) error {
-	result := db.Where("id = ? AND group_id = ? AND state = ?", inviteID, groupID, "pending").Delete(&GroupInvitation{})
+// RevokeGroupInvitationToUser deletes a pending invitation of the group. When
+// sentByID is not zero, only an invitation sent by that user is deleted. Zero
+// means any author.
+func RevokeGroupInvitationToUser(inviteID, groupID, sentByID uint) error {
+	query := db.Where("id = ? AND group_id = ?", inviteID, groupID)
+	if sentByID != 0 {
+		query = query.Where("invited_by_id = ?", sentByID)
+	}
+
+	result := query.Delete(&GroupInvitation{})
 	if result.Error != nil {
 		return fmt.Errorf("failed to revoke group invitation: %w", result.Error)
 	}
@@ -431,9 +489,22 @@ func RevokeGroupInvitationToUser(inviteID, groupID uint) error {
 
 func RemoveUserFromGroup(userID, groupID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
-		err := revokeGroupResourcesTransaction(tx, groupID, userID)
+		err := lockGroupTransaction(tx, groupID)
 		if err != nil {
-			return fmt.Errorf("failed to revoke group resources: %w", err)
+			return err
+		}
+
+		adminID, err := getAdminIDTransaction(tx)
+		if err != nil {
+			return fmt.Errorf("failed to get admin user ID: %w", err)
+		}
+
+		// The admin row belongs to the group, not to the admin as a member
+		if userID != adminID {
+			err = revokeGroupResourcesTransaction(tx, groupID, userID)
+			if err != nil {
+				return fmt.Errorf("failed to revoke group resources: %w", err)
+			}
 		}
 
 		result := tx.Where("user_id = ? AND group_id = ?", userID, groupID).
@@ -444,6 +515,15 @@ func RemoveUserFromGroup(userID, groupID uint) error {
 
 		if result.RowsAffected == 0 {
 			return ErrNotFound
+		}
+
+		// A pending invitation left over would let the user join again, and
+		// one sent by the user would stay in the name of a former member. Both
+		// go, for this group only
+		err = tx.Where("(user_id = ? OR invited_by_id = ?) AND group_id = ?", userID, userID, groupID).
+			Delete(&GroupInvitation{}).Error
+		if err != nil {
+			return fmt.Errorf("failed to delete pending invitations: %w", err)
 		}
 
 		// If the members are now 1 and there is an admin group resource,
@@ -459,11 +539,6 @@ func RemoveUserFromGroup(userID, groupID uint) error {
 
 		if count != 1 {
 			return nil
-		}
-
-		adminID, err := getAdminIDTransaction(tx)
-		if err != nil {
-			return fmt.Errorf("failed to get admin user ID: %w", err)
 		}
 
 		var adminResource GroupResource
@@ -487,7 +562,17 @@ func RemoveUserFromGroup(userID, groupID uint) error {
 			return nil
 		}
 
-		// We have an admin resource with nets assigned, we need to remove one net
+		// We have an admin resource with nets assigned, we need to remove one
+		// net, unless the group is using it
+		used, limits, err := getUsedAndMaxResourcesForGroupID(tx, groupID)
+		if err != nil {
+			return fmt.Errorf("failed to get group resources: %w", err)
+		}
+
+		if used.Nets >= limits.Nets {
+			return ErrResourcesInUse
+		}
+
 		adminResource.Nets--
 
 		err = tx.Save(&adminResource).Error
@@ -516,6 +601,28 @@ func CountGroupMembers(groupID uint) (int64, error) {
 	err := db.Model(&UserGroup{}).Where("group_id = ?", groupID).Count(&count).Error
 	if err != nil {
 		return 0, fmt.Errorf("failed to count group members: %w", err)
+	}
+
+	return count, nil
+}
+
+func CountGroupsOwnedByUserID(userID uint) (int64, error) {
+	var count int64
+
+	err := db.Model(&UserGroup{}).Where("user_id = ? AND role = ?", userID, "owner").Count(&count).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to count groups owned by user: %w", err)
+	}
+
+	return count, nil
+}
+
+func CountPendingInvitationsSentByUserID(userID uint) (int64, error) {
+	var count int64
+
+	err := db.Model(&GroupInvitation{}).Where("invited_by_id = ?", userID).Count(&count).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to count pending invitations sent by user: %w", err)
 	}
 
 	return count, nil
@@ -639,6 +746,11 @@ func getFreeResourcesForUserIDTransaction(tx *gorm.DB, userID uint) (FreeResourc
 
 func SetGroupResourcesByAdmin(groupID, cores, ram, disk, nets uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		err := lockGroupTransaction(tx, groupID)
+		if err != nil {
+			return err
+		}
+
 		var groupResource GroupResource
 
 		adminID, err := getAdminIDTransaction(tx)
@@ -664,7 +776,7 @@ func SetGroupResourcesByAdmin(groupID, cores, ram, disk, nets uint) error {
 		groupResource.Disk = disk
 		groupResource.Nets = nets
 
-		err = db.Save(&groupResource).Error
+		err = tx.Save(&groupResource).Error
 		if err != nil {
 			return fmt.Errorf("failed to create group resource by admin: %w", err)
 		}
@@ -675,6 +787,11 @@ func SetGroupResourcesByAdmin(groupID, cores, ram, disk, nets uint) error {
 
 func SetGroupResourcesByUserID(groupID, userID uint, newResources ResourcesWithNets) error {
 	return db.Transaction(func(tx *gorm.DB) error {
+		err := lockGroupTransaction(tx, groupID)
+		if err != nil {
+			return err
+		}
+
 		adminID, err := getAdminIDTransaction(tx)
 		if err != nil {
 			return fmt.Errorf("failed to get admin user ID: %w", err)
@@ -752,6 +869,24 @@ func SetGroupResourcesByUserID(groupID, userID uint, newResources ResourcesWithN
 
 		return nil
 	})
+}
+
+// lockGroupTransaction locks the row of the group until the end of tx, so
+// transactions that give back or change donations of the same group run one
+// after the other and never refund the same donation twice. It returns
+// ErrNotFound if the group does not exist (for example it was just deleted).
+func lockGroupTransaction(tx *gorm.DB, groupID uint) error {
+	err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&Group{}, groupID).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return ErrNotFound
+		}
+
+		return fmt.Errorf("failed to lock group: %w", err)
+	}
+
+	return nil
 }
 
 func revokeGroupResourcesTransaction(tx *gorm.DB, groupID, userID uint) error {

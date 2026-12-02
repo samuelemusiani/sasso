@@ -18,10 +18,10 @@ type returnGroup struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
 
-	Role string `json:"role,omitempty"`
+	Role string `json:"role,omitempty"` //exhaustruct:optional
 
-	Members   []returnGroupMember `json:"members,omitempty"`
-	Resources []returnResource    `json:"resources,omitempty"`
+	Members   []returnGroupMember `json:"members,omitempty"`   //exhaustruct:optional
+	Resources []returnResource    `json:"resources,omitempty"` //exhaustruct:optional
 }
 
 type returnGroupMember struct {
@@ -94,6 +94,26 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Lock the user so parallel requests cannot all pass the count below
+	m := getUserResourcesMutex(userID)
+
+	m.Lock()
+	defer m.Unlock()
+
+	nGroups, err := db.CountGroupsOwnedByUserID(userID)
+	if err != nil {
+		logger.Error("failed to count groups for user", "user_id", userID, "error", err)
+		http.Error(w, "Failed to count groups for user", http.StatusInternalServerError)
+
+		return
+	}
+
+	if nGroups >= int64(limitsConfig.MaxGroupsPerUser) {
+		http.Error(w, "Maximum number of groups reached for user", http.StatusBadRequest)
+
+		return
+	}
+
 	if err := db.CreateGroup(req.Name, req.Description, userID); err != nil {
 		if errors.Is(err, db.ErrAlreadyExists) {
 			http.Error(w, "Group name already exists", http.StatusConflict)
@@ -146,8 +166,13 @@ func deleteGroup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := db.DeleteGroup(group.ID); err != nil {
-		if errors.Is(err, db.ErrNotFound) {
+		switch {
+		case errors.Is(err, db.ErrNotFound):
 			http.Error(w, "Group not found", http.StatusNotFound)
+
+			return
+		case errors.Is(err, db.ErrResourcesInUse):
+			http.Error(w, "Cannot delete group: resources are currently in use", http.StatusConflict)
 
 			return
 		}
@@ -215,11 +240,12 @@ type returnGroupInvitation struct {
 	GroupID          uint   `json:"group_id"`
 	UserID           uint   `json:"user_id"`
 	Role             string `json:"role"`
-	State            string `json:"state"`
 	Username         string `json:"username"`
 	RealmName        string `json:"realm_name"`
 	GroupName        string `json:"group_name"`
 	GroupDescription string `json:"group_description"`
+	InvitedByID      uint   `json:"invited_by_id"`
+	InvitedBy        string `json:"invited_by"`
 }
 
 func listGroupInvitations(w http.ResponseWriter, r *http.Request) {
@@ -239,10 +265,12 @@ func listGroupInvitations(w http.ResponseWriter, r *http.Request) {
 			GroupID:          inv.GroupID,
 			UserID:           inv.UserID,
 			Role:             inv.Role,
-			State:            inv.State,
 			Username:         inv.Username,
+			RealmName:        "",
 			GroupName:        inv.GroupName,
 			GroupDescription: inv.GroupDescription,
+			InvitedByID:      inv.InvitedByID,
+			InvitedBy:        inv.InvitedByUsername,
 		})
 	}
 
@@ -284,12 +312,24 @@ func manageInvitation(w http.ResponseWriter, r *http.Request) {
 	switch req.Action {
 	case "accept":
 		if err := db.AcceptGroupInvitation(uint(invitationID), userID); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				http.Error(w, "Invitation not found", http.StatusNotFound)
+
+				return
+			}
+
 			http.Error(w, "Failed to accept invitation", http.StatusInternalServerError)
 
 			return
 		}
 	case "decline":
 		if err := db.DeclineGroupInvitation(uint(invitationID), userID); err != nil {
+			if errors.Is(err, db.ErrNotFound) {
+				http.Error(w, "Invitation not found", http.StatusNotFound)
+
+				return
+			}
+
 			http.Error(w, "Failed to decline invitation", http.StatusInternalServerError)
 
 			return
@@ -316,11 +356,12 @@ func getGroupPendingInvitations(w http.ResponseWriter, r *http.Request) {
 			GroupID:          inv.GroupID,
 			UserID:           inv.UserID,
 			Role:             inv.Role,
-			State:            inv.State,
 			Username:         inv.Username,
 			RealmName:        inv.RealmName,
 			GroupName:        inv.GroupName,
 			GroupDescription: inv.GroupDescription,
+			InvitedByID:      inv.InvitedByID,
+			InvitedBy:        inv.InvitedByUsername,
 		})
 	}
 
@@ -338,6 +379,8 @@ type requestInviteUser struct {
 
 func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 	group := mustGetGroupFromContext(r)
+	userID := mustGetUserIDFromContext(r)
+	userRole := mustGetUserRoleInGroupFromContext(r)
 
 	var req requestInviteUser
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -352,8 +395,14 @@ func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if mustGetUserRoleInGroupFromContext(r) != "owner" {
-		http.Error(w, "Only group owners can invite users", http.StatusForbidden)
+	if userRole != "owner" && userRole != "admin" {
+		http.Error(w, "Only group owners and admins can invite users", http.StatusForbidden)
+
+		return
+	}
+
+	if userRole == "admin" && req.Role != "member" {
+		http.Error(w, "Group admins can only invite members", http.StatusForbidden)
 
 		return
 	}
@@ -371,8 +420,6 @@ func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 	splits := strings.Split(req.Username, "@")
 	if len(splits) < 2 {
 		// The realm was not specified, we query the inviter's realm
-		userID := mustGetUserIDFromContext(r)
-
 		user, err := db.GetUserByID(userID)
 		if err != nil {
 			http.Error(w, "User who made the request was not found", http.StatusInternalServerError)
@@ -420,14 +467,39 @@ func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := db.InviteUserToGroup(u.ID, group.ID, req.Role); err != nil {
-		if errors.Is(err, db.ErrAlreadyExists) {
+	// Lock the caller so parallel requests cannot all pass the count below
+	m := getUserResourcesMutex(userID)
+
+	m.Lock()
+	defer m.Unlock()
+
+	nInvitations, err := db.CountPendingInvitationsSentByUserID(userID)
+	if err != nil {
+		logger.Error("failed to count pending invitations sent by user", "user_id", userID, "error", err)
+		http.Error(w, "Failed to count pending invitations", http.StatusInternalServerError)
+
+		return
+	}
+
+	if nInvitations >= int64(limitsConfig.MaxPendingInvitationsPerUser) {
+		http.Error(w, "Maximum number of pending invitations reached", http.StatusBadRequest)
+
+		return
+	}
+
+	if err := db.InviteUserToGroup(u.ID, group.ID, userID, req.Role); err != nil {
+		switch {
+		case errors.Is(err, db.ErrAlreadyExists):
 			http.Error(w, "User already invited", http.StatusConflict)
-
-			return
+		case errors.Is(err, db.ErrForbidden):
+			// The caller lost the role after the middleware read it
+			http.Error(w, "Not allowed to invite users to this group", http.StatusForbidden)
+		case errors.Is(err, db.ErrNotFound):
+			// The group was deleted after the middleware loaded it
+			http.Error(w, "Group not found", http.StatusNotFound)
+		default:
+			http.Error(w, "Failed to invite user", http.StatusInternalServerError)
 		}
-
-		http.Error(w, "Failed to invite user", http.StatusInternalServerError)
 
 		return
 	}
@@ -449,13 +521,20 @@ func revokeGroupInvitation(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if mustGetUserRoleInGroupFromContext(r) != "owner" {
-		http.Error(w, "Only group owners can revoke invitations", http.StatusForbidden)
+	userRole := mustGetUserRoleInGroupFromContext(r)
+	if userRole != "owner" && userRole != "admin" {
+		http.Error(w, "Only group owners and admins can revoke invitations", http.StatusForbidden)
 
 		return
 	}
 
-	if err := db.RevokeGroupInvitationToUser(uint(inviteID), group.ID); err != nil {
+	// An owner revokes any invitation of the group, an admin only their own
+	var sentByID uint
+	if userRole == "admin" {
+		sentByID = mustGetUserIDFromContext(r)
+	}
+
+	if err := db.RevokeGroupInvitationToUser(uint(inviteID), group.ID, sentByID); err != nil {
 		if errors.Is(err, db.ErrNotFound) {
 			http.Error(w, "Invitation not found or already processed", http.StatusNotFound)
 
@@ -550,6 +629,13 @@ func removeUserFromGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The caller is the only owner, a group must not lose it
+	if uint(userID) == mustGetUserIDFromContext(r) {
+		http.Error(w, "Group owners cannot leave the group. Transfer ownership or delete the group.", http.StatusConflict)
+
+		return
+	}
+
 	m := getUserResourcesMutex(uint(userID))
 
 	m.Lock()
@@ -598,9 +684,10 @@ func getMyGroupMembership(w http.ResponseWriter, r *http.Request) {
 	}
 
 	returnMember := returnGroupMember{
-		UserID:   userID,
-		Role:     role,
-		Username: "", // Username is not needed here
+		UserID:    userID,
+		Role:      role,
+		Username:  "", // Username is not needed here
+		RealmName: "", // RealmName is not needed here
 	}
 
 	if err := json.NewEncoder(w).Encode(returnMember); err != nil {
@@ -844,12 +931,17 @@ func setGroupResources(w http.ResponseWriter, r *http.Request) {
 		Nets:  req.Nets,
 	})
 	if err != nil {
-		if errors.Is(err, db.ErrResourcesInUse) {
+		switch {
+		case errors.Is(err, db.ErrResourcesInUse):
 			http.Error(w, "Cannot modify resources: resources are currently in use", http.StatusConflict)
 
 			return
-		} else if errors.Is(err, db.ErrInsufficientResources) {
+		case errors.Is(err, db.ErrInsufficientResources):
 			http.Error(w, "Insufficient resources", http.StatusConflict)
+
+			return
+		case errors.Is(err, db.ErrNotFound):
+			http.Error(w, "Group not found", http.StatusNotFound)
 
 			return
 		}

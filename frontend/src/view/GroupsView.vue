@@ -81,6 +81,9 @@ function manageInvitation(id: number, action: string) {
     })
     .catch((err) => {
       console.error(`Failed to ${action} invitation:`, err)
+      toastError(`Failed to ${action} invitation: ` + err.response?.data)
+      // The invitation may no longer exist, reload the list
+      fetchInvitations()
     })
 }
 
@@ -183,6 +186,7 @@ onMounted(() => {
           <th scope="col">Name</th>
           <th scope="col">Description</th>
           <th scope="col">Role</th>
+          <th scope="col">Invited by</th>
           <th scope="col"></th>
         </tr>
       </thead>
@@ -196,6 +200,7 @@ onMounted(() => {
             />
           </td>
           <td class="whitespace-nowrap">{{ i.role }}</td>
+          <td class="whitespace-nowrap">{{ i.invited_by }}</td>
           <td class="flex justify-end gap-2">
             <button
               @click="manageInvitation(i.id, 'accept')"

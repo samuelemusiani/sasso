@@ -23,6 +23,17 @@ const loading = useLoadingStore()
 
 const invitations = ref<GroupInvite[]>([])
 
+// The owner and the admins can invite, an admin only as member
+const canInvite = computed(() => $props.me.role === 'owner' || $props.me.role === 'admin')
+
+// The owner can revoke any invitation, an admin only the ones they sent
+function canRevoke(invite: GroupInvite): boolean {
+  return (
+    $props.me.role === 'owner' ||
+    ($props.me.role === 'admin' && invite.invited_by_id === $props.me.user_id)
+  )
+}
+
 function getResourcesForUser(userId: number): GroupResource | undefined {
   return $props.group?.resources?.find((r) => r.user_id === userId)
 }
@@ -262,7 +273,13 @@ onMounted(() => {
   <div class="flex flex-col gap-2">
     <h2 class="mb-2 text-xl font-semibold">Pending Invitations</h2>
 
-    <CreateNew title="Invitation" :create="inviteUser" :error="error" :close-on-create="true">
+    <CreateNew
+      v-if="canInvite"
+      title="Invitation"
+      :create="inviteUser"
+      :error="error"
+      :close-on-create="true"
+    >
       <div class="flex flex-col gap-2">
         <div class="grid grid-cols-2 gap-8">
           <div>
@@ -279,7 +296,7 @@ onMounted(() => {
             <label for="role">Role</label>
             <select id="role" v-model="role" class="input w-full rounded-lg border p-2">
               <option value="member">Member</option>
-              <option value="admin">Admin</option>
+              <option v-if="me.role === 'owner'" value="admin">Admin</option>
             </select>
           </div>
         </div>
@@ -296,7 +313,7 @@ onMounted(() => {
             <tr>
               <th>Username</th>
               <th>Role</th>
-              <th>State</th>
+              <th>Invited by</th>
               <th>Actions</th>
             </tr>
           </thead>
@@ -310,9 +327,10 @@ onMounted(() => {
                 {{ invite.username }}<span class="opacity-60">@{{ invite.realm_name }}</span>
               </td>
               <td>{{ invite.role }}</td>
-              <td>{{ invite.state }}</td>
+              <td>{{ invite.invited_by }}</td>
               <td>
                 <button
+                  v-show="canRevoke(invite)"
                   @click="preRevokeUserInvite(invite.id)"
                   class="btn btn-error btn-sm md:btn-md btn-outline rounded-lg"
                   :disabled="loading.is('groupInvite', invite.id, 'delete')"

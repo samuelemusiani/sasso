@@ -75,11 +75,11 @@ type VM struct {
 	OwnerID              uint      `json:"-"`
 	OwnerType            string    `json:"-"`
 
-	GroupID   uint   `json:"group_id,omitempty"`
-	GroupName string `json:"group_name,omitempty"`
+	GroupID   uint   `json:"group_id,omitempty"`   //exhaustruct:optional
+	GroupName string `json:"group_name,omitempty"` //exhaustruct:optional
 	// User role in the group (e.g., "member", "admin").
 	// User is the one requesting the VM.
-	GroupRole string `json:"group_role,omitempty"`
+	GroupRole string `json:"group_role,omitempty"` //exhaustruct:optional
 }
 
 type NewVMRequest struct {
@@ -242,9 +242,6 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 	}
 
 	l := logger.With("userID", userID, "vmName", req.Name)
-	if ownerType == OwnerTypeGroup {
-		l = logger.With("groupID", ownerID)
-	}
 
 	if !vmNameRegex.MatchString(req.Name) || len(req.Name) > 16 {
 		return nil, errors.Join(ErrInvalidVMParam, errors.New("invalid name"))
@@ -284,8 +281,31 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 		return nil, err
 	}
 
-	var group *db.Group
+	var (
+		group *db.Group
+		role  string
+	)
+
 	if ownerType == OwnerTypeGroup {
+		l = l.With("groupID", ownerID)
+
+		// Only an owner or an admin can create a VM in a group. This check
+		// comes before every step that reads or writes the group.
+		role, err = db.GetUserRoleInGroup(userID, ownerID)
+		if errors.Is(err, db.ErrNotFound) {
+			l.Warn("User is not a member of the group, cannot create VM")
+
+			return nil, ErrNotFound
+		} else if err != nil {
+			l.Error("Failed to get user role in group for new VM", "error", err)
+
+			return nil, err
+		}
+
+		if role != "admin" && role != "owner" {
+			return nil, ErrPermissionDenied
+		}
+
 		group, err = db.GetGroupByID(ownerID)
 		if err != nil {
 			logger.Error("Failed to get group from database", "groupID", ownerID, "error", err)
@@ -309,45 +329,27 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 		return nil, errors.Join(ErrInvalidVMParam, errors.New("vm name already exists"))
 	}
 
-	var currentResources db.Resources
-	if ownerType == OwnerTypeGroup {
-		currentResources, err = db.GetVMResourcesByGroupID(ownerID)
-	} else {
-		currentResources, err = db.GetVMResourcesByUserID(userID)
-	}
-
-	if err != nil {
-		l.Error("Failed to get current VM resources from database", "error", err)
-
-		return nil, err
-	}
-
-	var maxResources db.ResourcesWithNets
-	if ownerType == OwnerTypeGroup {
-		maxResources, err = db.GetGroupResourceLimits(ownerID)
+	// The limits of a group are checked by db.NewVMForGroup, together with
+	// the creation
+	if ownerType == OwnerTypeUser {
+		currentResources, err := db.GetVMResourcesByUserID(userID)
 		if err != nil {
-			l.Error("Failed to get group resource limits from database", "groupID", ownerID, "error", err)
+			l.Error("Failed to get current VM resources from database", "error", err)
 
 			return nil, err
 		}
-	} else {
-		maxResources = db.ResourcesWithNets{
-			Cores: user.MaxCores,
-			RAM:   user.MaxRAM,
-			Disk:  user.MaxDisk,
+
+		if currentResources.Cores+req.Cores > user.MaxCores {
+			return nil, ErrInsufficientResources
 		}
-	}
 
-	if currentResources.Cores+req.Cores > maxResources.Cores {
-		return nil, ErrInsufficientResources
-	}
+		if currentResources.RAM+req.RAM > user.MaxRAM {
+			return nil, ErrInsufficientResources
+		}
 
-	if currentResources.RAM+req.RAM > maxResources.RAM {
-		return nil, ErrInsufficientResources
-	}
-
-	if currentResources.Disk+req.Disk > maxResources.Disk {
-		return nil, ErrInsufficientResources
+		if currentResources.Disk+req.Disk > user.MaxDisk {
+			return nil, ErrInsufficientResources
+		}
 	}
 
 	var ids []uint
@@ -394,28 +396,19 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 		dbVM, err = db.NewVMForUser(dbNewVMRequest, ownerID)
 	}
 
-	if err != nil {
+	switch {
+	case errors.Is(err, db.ErrInsufficientResources):
+		return nil, ErrInsufficientResources
+	case errors.Is(err, db.ErrNotFound):
+		return nil, ErrNotFound
+	case err != nil:
 		l.Error("Failed to create new VM in database", "error", err)
 
 		return nil, err
 	}
 
-	var groupName, role string
 	if ownerType == OwnerTypeGroup {
-		groupName = group.Name
-
-		r, err := db.GetUserRoleInGroup(userID, group.ID)
-		if err != nil {
-			l.Error("Failed to get user role in group for new VM", "groupID", group.ID, "error", err)
-
-			return nil, err
-		}
-
-		role = r
-	}
-
-	if ownerType == OwnerTypeGroup {
-		return convertDBVMToVMForGroup(dbVM, ownerID, groupName, role), nil
+		return convertDBVMToVMForGroup(dbVM, ownerID, group.Name, role), nil
 	}
 
 	return convertDBVMToVM(dbVM), nil
@@ -917,12 +910,18 @@ func getUniqueOwnerIDInVM(id uint) (uint, error) {
 	return uint(uniqueOwnerID), nil
 }
 
-func UpdateVMResources(vmid uint64, cores, ram, disk uint) error {
+func UpdateVMResources(parentCtx context.Context, vmid uint64, cores, ram, disk uint) error {
 	vm, err := db.GetVMByID(vmid)
 	if err != nil {
 		logger.Error("Failed to get VM from database for updating resources", "vmID", vmid, "error", err)
 
 		return err
+	}
+
+	if vm.Status != string(VMStatusStopped) {
+		logger.Warn("VM is not stopped, cannot update resources", "vmID", vmid, "status", vm.Status)
+
+		return ErrInvalidVMState
 	}
 
 	if cores < vmMinCores {
@@ -935,14 +934,6 @@ func UpdateVMResources(vmid uint64, cores, ram, disk uint) error {
 
 	if vm.Disk > disk {
 		return errors.Join(ErrInvalidVMParam, errors.New("disk size can only be increased"))
-	}
-
-	vmStates := []string{string(VMStatusRunning), string(VMStatusStopped), string(VMStatusPaused), string(VMStatusUnknown)}
-
-	if !slices.Contains(vmStates, vm.Status) {
-		logger.Warn("VM is not in a state for resource updates", "vmID", vmid, "status", vm.Status)
-
-		return ErrInvalidVMState
 	}
 
 	var group *db.Group
@@ -1001,8 +992,57 @@ func UpdateVMResources(vmid uint64, cores, ram, disk uint) error {
 		return ErrInsufficientResources
 	}
 
-	err = db.UpdateVMResources(vmid, cores, ram, disk)
+	// The DB status can say 'stopped' while the VM runs, for example if it was
+	// started directly in Proxmox.
+	cluster, err := getProxmoxCluster(parentCtx, client)
 	if err != nil {
+		logger.Error("Failed to get Proxmox cluster for updating VM resources", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	vmNodes, err := mapVMIDToProxmoxNodes(parentCtx, cluster)
+	if err != nil {
+		logger.Error("Failed to map VM IDs to Proxmox nodes for updating VM resources", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	nodeName, exists := vmNodes[vmid]
+	if !exists {
+		logger.Error("VM ID not found in Proxmox cluster for updating VM resources", "vmID", vmid)
+
+		return ErrVMNotFound
+	}
+
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		logger.Error("Failed to get Proxmox node for updating VM resources", "vmID", vmid, "node", nodeName, "error", err)
+
+		return err
+	}
+
+	vmr, err := getProxmoxVM(parentCtx, node, int(vmid))
+	if err != nil {
+		logger.Error("Failed to get Proxmox VM for updating VM resources", "vmID", vmid, "node", nodeName, "error", err)
+
+		return ErrVMNotFound
+	}
+
+	if vmr.Status != string(VMStatusStopped) {
+		logger.Warn("VM is not stopped in Proxmox, cannot update resources", "vmID", vmid, "node", nodeName, "status", vmr.Status)
+
+		return ErrInvalidVMState
+	}
+
+	err = db.UpdateVMResourcesWithinLimits(vmid, cores, ram, disk)
+
+	switch {
+	case errors.Is(err, db.ErrInsufficientResources):
+		return ErrInsufficientResources
+	case errors.Is(err, db.ErrNotFound):
+		return ErrNotFound
+	case err != nil:
 		logger.Error("Failed to update VM resources in database", "vmID", vmid, "error", err)
 
 		return err

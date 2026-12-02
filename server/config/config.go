@@ -14,7 +14,7 @@ type Config struct {
 	Proxmox       Proxmox       `toml:"proxmox"`
 	Notifications Notifications `toml:"notifications"`
 	PortForwards  PortForwards  `toml:"port_forwards"`
-	VPN           VPN           `toml:"vpn"`
+	Limits        Limits        `toml:"limits"`
 }
 
 type Server struct {
@@ -99,8 +99,20 @@ type PortForwards struct {
 	PublicIP string `toml:"public_ip"`
 }
 
-type VPN struct {
-	MaxWireguardProfilesPerUser uint `toml:"max_wireguard_profiles_per_user"`
+type Limits struct {
+	MaxGroupsPerUser             uint `toml:"max_groups_per_user"`
+	MaxWireguardProfilesPerUser  uint `toml:"max_wireguard_profiles_per_user"`
+	MaxPendingInvitationsPerUser uint `toml:"max_pending_invitations_per_user"`
+
+	NewUser NewUserLimits `toml:"new_user"`
+}
+
+// NewUserLimits are the limits given to a user when the account is created
+type NewUserLimits struct {
+	MaxCores uint `toml:"max_cores"`
+	MaxRAM   uint `toml:"max_ram"`
+	MaxDisk  uint `toml:"max_disk"`
+	MaxNets  uint `toml:"max_nets"`
 }
 
 var config Config

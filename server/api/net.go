@@ -31,9 +31,10 @@ type returnNet struct {
 	Gateway   string `json:"gateway"`
 	Broadcast string `json:"broadcast"`
 
-	GroupID   uint   `json:"group_id,omitempty"` // If the net belongs to a
-	GroupName string `json:"group_name,omitempty"`
-	GroupRole string `json:"group_role,omitempty"`
+	// If the net belongs to a group
+	GroupID   uint   `json:"group_id,omitempty"`   //exhaustruct:optional
+	GroupName string `json:"group_name,omitempty"` //exhaustruct:optional
+	GroupRole string `json:"group_role,omitempty"` //exhaustruct:optional
 }
 
 func createNet(w http.ResponseWriter, r *http.Request) {
@@ -52,13 +53,18 @@ func createNet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	m := getUserResourcesMutex(userID)
+
+	m.Lock()
+	defer m.Unlock()
+
 	net, err := proxmox.CreateNewNet(userID, req.Name, req.VlanAware, req.GroupID)
 	if err != nil {
 		switch {
 		case errors.Is(err, proxmox.ErrInsufficientResources):
 			http.Error(w, "Insufficient resources", http.StatusConflict)
 		case errors.Is(err, proxmox.ErrNotFound):
-			http.Error(w, "Group not found", http.StatusBadRequest)
+			http.Error(w, "Group not found", http.StatusNotFound)
 		case errors.Is(err, proxmox.ErrVNetNameExists):
 			http.Error(w, "Network name already exists", http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrPermissionDenied):
@@ -75,6 +81,10 @@ func createNet(w http.ResponseWriter, r *http.Request) {
 		Name:      net.Alias, // This is correct. For the user the name is the alias.
 		Status:    net.Status,
 		VlanAware: net.VlanAware,
+		// The addresses are not known yet when the net is created
+		Subnet:    "",
+		Gateway:   "",
+		Broadcast: "",
 	}
 
 	w.WriteHeader(http.StatusCreated)

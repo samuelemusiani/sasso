@@ -18,6 +18,9 @@ var (
 	db     *gorm.DB
 	logger *slog.Logger
 
+	// Limits given to a user by CreateUser when the caller leaves them at zero
+	newUserLimits config.NewUserLimits
+
 	ErrNotFound              = errors.New("record not found")
 	ErrForbidden             = errors.New("forbidden")
 	ErrAlreadyExists         = errors.New("record already exists")
@@ -25,12 +28,15 @@ var (
 	ErrResourcesInUse        = errors.New("resources are in use")
 )
 
-func Init(dbLogger *slog.Logger, c config.Database) error {
+func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits) error {
 	logger = dbLogger
 
-	if err := checkConfig(&c); err != nil {
+	if err := checkConfig(&c, &newUser); err != nil {
 		return err
 	}
+
+	// Set before initUsers, which creates the admin user
+	newUserLimits = newUser
 
 	var err error
 
@@ -136,11 +142,6 @@ func Init(dbLogger *slog.Logger, c config.Database) error {
 		return fmt.Errorf("failed to initialize telegram bots: %w", err)
 	}
 
-	err = applyFixes()
-	if err != nil {
-		return fmt.Errorf("failed to apply fixes to database: %w", err)
-	}
-
 	return nil
 }
 
@@ -176,44 +177,7 @@ func initGlobals() error {
 	return nil
 }
 
-// This functions applies necessary fixes to the database. Most fixes are
-// necessary because of bugs in previous versions of the software. One could
-// update the database by hand, but this function automates the process.
-func applyFixes() error {
-	err := db.Transaction(func(tx *gorm.DB) error {
-		// After 6feb102b98a0c60516bf506c4e7a07b4f8cca750, the admin User is being
-		// created with the CreateUser function and has default settings created.
-		// We check if the admin user has settings, and if not, we create them.
-		adminID, err := getAdminIDTransaction(tx)
-		if err != nil {
-			return fmt.Errorf("failed to get admin user ID during fixes application: %w", err)
-		}
-
-		var adminSettings Setting
-
-		err = tx.Where(&Setting{UserID: adminID}).First(&adminSettings).Error
-		if err == nil {
-			return nil
-		}
-
-		if !errors.Is(err, gorm.ErrRecordNotFound) {
-			return fmt.Errorf("failed to find admin user settings during fixes application: %w", err)
-		}
-
-		logger.Info("Admin user has no settings, creating default settings", "userID", adminID)
-
-		err = createDefaultSettingsForUserTransaction(tx, adminID)
-		if err != nil {
-			return fmt.Errorf("failed to create default settings for admin user during fixes application: %w", err)
-		}
-
-		return nil
-	})
-
-	return err
-}
-
-func checkConfig(c *config.Database) error {
+func checkConfig(c *config.Database, newUser *config.NewUserLimits) error {
 	if c.User == "" {
 		return errors.New("database user is empty")
 	}
@@ -232,6 +196,22 @@ func checkConfig(c *config.Database) error {
 
 	if c.Port == 0 {
 		return errors.New("database port is empty")
+	}
+
+	if newUser.MaxCores == 0 {
+		return errors.New("new user max cores cannot be zero")
+	}
+
+	if newUser.MaxRAM == 0 {
+		return errors.New("new user max RAM cannot be zero")
+	}
+
+	if newUser.MaxDisk == 0 {
+		return errors.New("new user max disk cannot be zero")
+	}
+
+	if newUser.MaxNets == 0 {
+		return errors.New("new user max nets cannot be zero")
 	}
 
 	return nil
