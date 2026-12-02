@@ -106,6 +106,8 @@ max_port = 40000
 max_groups_per_user = 20
 # Maximum number of wireguard VPN profiles per user
 max_wireguard_profiles_per_user = 2
+# Maximum number of pending group invitations a user can have sent
+max_pending_invitations_per_user = 30
 
 # Limits given to a user when the account is created. An admin can change
 # them per user afterwards.

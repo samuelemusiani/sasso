@@ -100,8 +100,9 @@ type PortForwards struct {
 }
 
 type Limits struct {
-	MaxGroupsPerUser            uint `toml:"max_groups_per_user"`
-	MaxWireguardProfilesPerUser uint `toml:"max_wireguard_profiles_per_user"`
+	MaxGroupsPerUser             uint `toml:"max_groups_per_user"`
+	MaxWireguardProfilesPerUser  uint `toml:"max_wireguard_profiles_per_user"`
+	MaxPendingInvitationsPerUser uint `toml:"max_pending_invitations_per_user"`
 
 	NewUser NewUserLimits `toml:"new_user"`
 }

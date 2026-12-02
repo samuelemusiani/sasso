@@ -91,16 +91,17 @@ type GroupMemberWithUsername struct {
 }
 
 type GroupInvitation struct {
-	ID      uint `gorm:"primaryKey"`
-	GroupID uint
-	UserID  uint
-	Role    string
-	State   string // e.g., "pending", "accepted", "declined"
+	ID          uint `gorm:"primaryKey"`
+	GroupID     uint
+	UserID      uint
+	Role        string
+	InvitedByID uint `gorm:"not null;default:0"`
 
-	Username         string `gorm:"->;-:migration"`
-	RealmName        string `gorm:"->;-:migration"`
-	GroupName        string `gorm:"->;-:migration"`
-	GroupDescription string `gorm:"->;-:migration"`
+	Username          string `gorm:"->;-:migration"`
+	InvitedByUsername string `gorm:"->;-:migration"`
+	RealmName         string `gorm:"->;-:migration"`
+	GroupName         string `gorm:"->;-:migration"`
+	GroupDescription  string `gorm:"->;-:migration"`
 }
 
 func initGroups() error {
@@ -261,8 +262,9 @@ func GetGroupsWithInvitationByUserID(userID uint) ([]GroupInvitation, error) {
 
 	err := db.Table("group_invitations as gi").
 		Joins("JOIN groups ON groups.id = gi.group_id JOIN users ON users.id = gi.user_id").
-		Select("gi.id, gi.group_id, groups.name as group_name, groups.description as group_description, gi.role, gi.state, users.username as username").
-		Where("gi.user_id = ? AND state = ?", userID, "pending").
+		Joins("JOIN users AS inviters ON inviters.id = gi.invited_by_id").
+		Select("gi.id, gi.group_id, groups.name as group_name, groups.description as group_description, gi.role, users.username as username, gi.invited_by_id, inviters.username as invited_by_username").
+		Where("gi.user_id = ?", userID).
 		Scan(&invitations).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve group invitations: %w", err)
@@ -272,8 +274,8 @@ func GetGroupsWithInvitationByUserID(userID uint) ([]GroupInvitation, error) {
 }
 
 func DeclineGroupInvitation(invitationID, userID uint) error {
-	result := db.Model(&GroupInvitation{}).Where("user_id = ? AND id = ? AND state = ?", userID, invitationID, "pending").
-		Update("state", "declined")
+	result := db.Where("user_id = ? AND id = ?", userID, invitationID).
+		Delete(&GroupInvitation{})
 	if result.Error != nil {
 		return fmt.Errorf("failed to decline invitation: %w", result.Error)
 	}
@@ -290,7 +292,7 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 	err := db.Transaction(func(tx *gorm.DB) error {
 		var invitation GroupInvitation
 
-		err := tx.Where("user_id = ? AND id = ? AND state = ?", userID, invitationID, "pending").First(&invitation).Error
+		err := tx.Where("user_id = ? AND id = ?", userID, invitationID).First(&invitation).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
 				return ErrNotFound
@@ -306,11 +308,9 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 
 		// The invitation was read before the lock: it may have been accepted
 		// or revoked in the meantime
-		result := tx.Model(&GroupInvitation{}).
-			Where("id = ? AND state = ?", invitation.ID, "pending").
-			Update("state", "accepted")
+		result := tx.Where("id = ?", invitation.ID).Delete(&GroupInvitation{})
 		if result.Error != nil {
-			return fmt.Errorf("failed to update invitation state: %w", result.Error)
+			return fmt.Errorf("failed to delete invitation: %w", result.Error)
 		}
 
 		if result.RowsAffected != 1 {
@@ -399,8 +399,9 @@ func GetPendingGroupInvitationsByGroupID(groupID uint) ([]GroupInvitation, error
 	err := db.Table("group_invitations as gi").
 		Joins("JOIN users ON users.id = gi.user_id").
 		Joins("JOIN realms ON users.realm_id = realms.id").
-		Select("gi.id, gi.group_id, users.username as username, gi.role, gi.state, realms.name as realm_name").
-		Where("gi.group_id = ? AND gi.state = ?", groupID, "pending").
+		Joins("JOIN users AS inviters ON inviters.id = gi.invited_by_id").
+		Select("gi.id, gi.group_id, users.username as username, gi.role, realms.name as realm_name, gi.invited_by_id, inviters.username as invited_by_username").
+		Where("gi.group_id = ?", groupID).
 		Scan(&invitations).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to retrieve group invitations: %w", err)
@@ -409,12 +410,12 @@ func GetPendingGroupInvitationsByGroupID(groupID uint) ([]GroupInvitation, error
 	return invitations, nil
 }
 
-func InviteUserToGroup(userID, groupID uint, role string) error {
+func InviteUserToGroup(userID, groupID, invitedByID uint, role string) error {
 	invitation := GroupInvitation{
-		UserID:  userID,
-		GroupID: groupID,
-		Role:    role,
-		State:   "pending",
+		UserID:      userID,
+		GroupID:     groupID,
+		Role:        role,
+		InvitedByID: invitedByID,
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
@@ -425,9 +426,27 @@ func InviteUserToGroup(userID, groupID uint, role string) error {
 			return err
 		}
 
+		// The role is read under the lock, so a removal of the author cannot
+		// happen between this check and the insert
+		var author UserGroup
+
+		err = tx.Where("user_id = ? AND group_id = ?", invitedByID, groupID).First(&author).Error
+		if err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return ErrForbidden
+			}
+
+			return fmt.Errorf("failed to get role of the author: %w", err)
+		}
+
+		// An owner invites members and admins, an admin invites only members
+		if author.Role != "owner" && (author.Role != "admin" || role != "member") {
+			return ErrForbidden
+		}
+
 		var count int64
 
-		err = tx.Model(&GroupInvitation{}).Where("user_id = ? AND group_id = ? AND state = ?", userID, groupID, "pending").Count(&count).Error
+		err = tx.Model(&GroupInvitation{}).Where("user_id = ? AND group_id = ?", userID, groupID).Count(&count).Error
 		if err != nil {
 			return fmt.Errorf("failed to check existing invitations: %w", err)
 		}
@@ -447,8 +466,16 @@ func InviteUserToGroup(userID, groupID uint, role string) error {
 	return err
 }
 
-func RevokeGroupInvitationToUser(inviteID, groupID uint) error {
-	result := db.Where("id = ? AND group_id = ? AND state = ?", inviteID, groupID, "pending").Delete(&GroupInvitation{})
+// RevokeGroupInvitationToUser deletes a pending invitation of the group. When
+// sentByID is not zero, only an invitation sent by that user is deleted. Zero
+// means any author.
+func RevokeGroupInvitationToUser(inviteID, groupID, sentByID uint) error {
+	query := db.Where("id = ? AND group_id = ?", inviteID, groupID)
+	if sentByID != 0 {
+		query = query.Where("invited_by_id = ?", sentByID)
+	}
+
+	result := query.Delete(&GroupInvitation{})
 	if result.Error != nil {
 		return fmt.Errorf("failed to revoke group invitation: %w", result.Error)
 	}
@@ -490,8 +517,10 @@ func RemoveUserFromGroup(userID, groupID uint) error {
 			return ErrNotFound
 		}
 
-		// A pending invitation left over would let the user join again
-		err = tx.Where("user_id = ? AND group_id = ? AND state = ?", userID, groupID, "pending").
+		// A pending invitation left over would let the user join again, and
+		// one sent by the user would stay in the name of a former member. Both
+		// go, for this group only
+		err = tx.Where("(user_id = ? OR invited_by_id = ?) AND group_id = ?", userID, userID, groupID).
 			Delete(&GroupInvitation{}).Error
 		if err != nil {
 			return fmt.Errorf("failed to delete pending invitations: %w", err)
@@ -583,6 +612,17 @@ func CountGroupsOwnedByUserID(userID uint) (int64, error) {
 	err := db.Model(&UserGroup{}).Where("user_id = ? AND role = ?", userID, "owner").Count(&count).Error
 	if err != nil {
 		return 0, fmt.Errorf("failed to count groups owned by user: %w", err)
+	}
+
+	return count, nil
+}
+
+func CountPendingInvitationsSentByUserID(userID uint) (int64, error) {
+	var count int64
+
+	err := db.Model(&GroupInvitation{}).Where("invited_by_id = ?", userID).Count(&count).Error
+	if err != nil {
+		return 0, fmt.Errorf("failed to count pending invitations sent by user: %w", err)
 	}
 
 	return count, nil

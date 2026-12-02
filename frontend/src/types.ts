@@ -168,11 +168,12 @@ export interface GroupInvite {
   group_id: number
   user_id: number
   role: string
-  state: string
   username: string
   realm_name: string
   group_name: string
   group_description: string
+  invited_by_id: number
+  invited_by: string
 }
 
 export interface GroupMember {

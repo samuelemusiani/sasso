@@ -19,6 +19,11 @@ import HelpPage from '@/components/help/HelpPage.vue'
         Admins have more powers than members, but every member will be able to access the group VMs.
       </p>
       <p>
+        The owner and the admins of the group can invite users. An admin can invite users only as
+        members and can revoke only the invitations they sent, while the owner can revoke any
+        invitation.
+      </p>
+      <p>
         The username you enter must be the exact username of the user you want to invite. If the
         user is in another realm, you can specify it appending
         <CodeSnippet :inline="true">@realm</CodeSnippet> to the username, for example

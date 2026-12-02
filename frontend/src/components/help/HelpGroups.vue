@@ -24,7 +24,8 @@ import HelpPage from '@/components/help/HelpPage.vue'
       <p>
         Creating a group only requires the name and optionally the description of the group. After
         creating the group, you will be the owner of the group and you will be able to invite other
-        users to join the group and manage the group and its VMs.
+        users to join the group and manage the group and its VMs. The admins of the group can invite
+        other users too, but only as members.
       </p>
     </HelpParagraph>
 

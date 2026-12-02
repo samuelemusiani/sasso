@@ -447,5 +447,9 @@ func checkConfig(c Config) error {
 		return errors.New("limits max wireguard profiles per user cannot be zero")
 	}
 
+	if c.Limits.MaxPendingInvitationsPerUser == 0 {
+		return errors.New("limits max pending invitations per user cannot be zero")
+	}
+
 	return nil
 }
