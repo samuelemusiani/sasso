@@ -46,6 +46,10 @@ type ReturnBackupRequest struct {
 const (
 	maxBackupsPerUser          = 4
 	maxProtectedBackupsPerUser = 4
+
+	// backupRequestMaxAge is the age after which the worker fails a backup
+	// request that is still pending.
+	backupRequestMaxAge = 24 * time.Hour
 )
 
 // volidAction represents the action to be performed on a volid

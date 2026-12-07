@@ -1804,6 +1804,17 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			return
 		}
 
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't delete backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
+		}
+
 		slog.Debug("Deleting backup", "id", r.ID)
 
 		if r.Volid == nil {
@@ -1851,6 +1862,18 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if err != nil {
 			logger.Error("failed to delete content", "error", err)
 
+			// The request fails only if the backup is known to be gone,
+			// otherwise the error is considered transient.
+			backups, err := getProxmoxStorageBackups(parentCtx, storage, r.VMID)
+			if err == nil && !slices.ContainsFunc(backups, func(b *gprox.StorageContent) bool { return b.Volid == *r.Volid }) {
+				logger.Error("Can't delete backup. Volid not found on storage", "id", r.ID, "volid", *r.Volid)
+
+				err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+				if err != nil {
+					logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+				}
+			}
+
 			continue
 		}
 
@@ -1880,7 +1903,7 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 	}
 }
 
-func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
+func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) { //nolint:maintidx
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -1897,6 +1920,17 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 	for _, r := range bkr {
 		if parentCtx.Err() != nil {
 			return
+		}
+
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't restore backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
 		}
 
 		slog.Debug("Restoring backup", "id", r.ID)
@@ -2169,6 +2203,17 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 	for _, r := range bkr {
 		if parentCtx.Err() != nil {
 			return
+		}
+
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't create backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
 		}
 
 		slog.Debug("Creating backup", "id", r.ID)
