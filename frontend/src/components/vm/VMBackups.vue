@@ -206,7 +206,7 @@ async function makeBackup(): Promise<boolean> {
     .catch((err) => {
       error.value = 'Failed to create backup: ' + err.response.data
       console.error('Failed to create backup:', err)
-      toastError('Failed to send backup creation request.')
+      toastError('Failed to send backup creation request: ' + err.response?.data)
       return false
     })
     .finally(() => {
@@ -275,6 +275,9 @@ onBeforeUnmount(() => {
         type="text"
         placeholder="Name"
         v-model="name"
+        pattern="[A-Za-z0-9 ._\-]+"
+        maxlength="40"
+        title="Only letters, numbers, spaces, '.', '_' or '-' (max 40)"
         class="input w-full rounded-lg"
       />
       <label class="label">Backup Notes</label>

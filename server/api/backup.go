@@ -186,6 +186,10 @@ func createBackup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Backup name too long", http.StatusBadRequest)
 
 			return
+		case errors.Is(err, proxmox.ErrBackupNameInvalid):
+			http.Error(w, "Backup name can only contain letters, digits, spaces, '.', '_' and '-'", http.StatusBadRequest)
+
+			return
 		case errors.Is(err, proxmox.ErrBackupNotesTooLong):
 			http.Error(w, "Backup notes too long", http.StatusBadRequest)
 
