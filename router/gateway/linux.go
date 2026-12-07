@@ -55,10 +55,28 @@ func (lg *LinuxGateway) Init(c config.Gateway) error {
 	return nil
 }
 
-func (lg *LinuxGateway) NewInterface(vnet string, vnetID uint32, subnet, routerIP, broadcast string) (*Interface, error) {
-	ipAddr, err := netlink.ParseAddr(routerIP)
+// routerAddr returns the address of the router on the link of a net: the
+// router IP with the prefix length of the subnet.
+func routerAddr(subnet, routerIP string) (*netlink.Addr, error) {
+	_, ipNet, err := net.ParseCIDR(subnet)
+	if err != nil {
+		return nil, fmt.Errorf("failed to parse subnet %s: %w", subnet, err)
+	}
+
+	ones, _ := ipNet.Mask.Size()
+
+	addr, err := netlink.ParseAddr(fmt.Sprintf("%s/%d", routerIP, ones))
 	if err != nil {
 		return nil, fmt.Errorf("failed to parse router IP address %s: %w", routerIP, err)
+	}
+
+	return addr, nil
+}
+
+func (lg *LinuxGateway) NewInterface(vnet string, vnetID uint32, subnet, routerIP string) (*Interface, error) {
+	ipAddr, err := routerAddr(subnet, routerIP)
+	if err != nil {
+		return nil, err
 	}
 
 	link := &netlink.Vxlan{
@@ -111,9 +129,8 @@ func (lg *LinuxGateway) NewInterface(vnet string, vnetID uint32, subnet, routerI
 		VNet:    vnet,
 		VNetID:  vnetID,
 
-		Subnet:    subnet,
-		RouterIP:  routerIP,
-		Broadcast: broadcast,
+		Subnet:   subnet,
+		RouterIP: routerIP,
 
 		FirewallInterfaceName: link.Name,
 	}, nil
@@ -129,7 +146,9 @@ func (*LinuxGateway) RemoveInterface(localID uint) error {
 }
 
 // VerifyInterface returns True if interface is verified, false otherwise.
-// "Verified" means that the interfaces exists and has all the correct attributes.
+// "Verified" means that the link with index iface.LocalID exists, is a VXLAN
+// with the name and VXLAN ID of iface and has, as its only IPv4 address, the
+// router IP of iface with the prefix length of its subnet.
 func (*LinuxGateway) VerifyInterface(iface *Interface) (bool, error) {
 	link, err := netlink.LinkByIndex(int(iface.LocalID))
 
@@ -154,14 +173,22 @@ func (*LinuxGateway) VerifyInterface(iface *Interface) (bool, error) {
 
 	// other  consistancy checks
 	if (vxlanlink.Name != iface.VNet) ||
-		(vxlanlink.VxlanId != int(iface.VNetID)) ||
-		!vxlanlink.SrcAddr.Equal(net.ParseIP(iface.RouterIP)) ||
-		!vxlanlink.Group.Equal(net.ParseIP(iface.Broadcast)) {
+		(vxlanlink.VxlanId != int(iface.VNetID)) {
 		return false, nil
 	}
 
-	// else is consistent
-	return true, nil
+	wantAddr, err := routerAddr(iface.Subnet, iface.RouterIP)
+	if err != nil {
+		return false, err
+	}
+
+	addrs, err := netlink.AddrList(link, netlink.FAMILY_V4)
+	if err != nil {
+		return false, fmt.Errorf("failed to get addresses of link %s: %w", vxlanlink.Name, err)
+	}
+
+	// consistent only if the router address is the only IPv4 address on the link
+	return len(addrs) == 1 && addrs[0].Equal(*wantAddr), nil
 }
 
 func (lg *LinuxGateway) GetAllInterfaces() ([]*Interface, error) {
@@ -194,23 +221,15 @@ func (lg *LinuxGateway) GetAllInterfaces() ([]*Interface, error) {
 				continue
 			}
 
-			var subnet string
-
-			for _, addr := range addrs {
-				if addr.IP.Equal(vxlanLink.SrcAddr) {
-					subnet = addr.IPNet.String()
-
-					break
-				}
-			}
+			// NewInterface adds only one address, the router IP
+			subnet := net.IPNet{IP: addrs[0].IP.Mask(addrs[0].Mask), Mask: addrs[0].Mask}
 
 			iface := &Interface{
 				LocalID:               uint(link.Attrs().Index),
 				VNet:                  link.Attrs().Name,
 				VNetID:                uint32(vxlanLink.VxlanId),
-				Subnet:                subnet,
-				RouterIP:              vxlanLink.SrcAddr.String(),
-				Broadcast:             vxlanLink.Group.String(),
+				Subnet:                subnet.String(),
+				RouterIP:              addrs[0].IP.String(),
 				FirewallInterfaceName: link.Attrs().Name,
 			}
 			ifaces = append(ifaces, iface)

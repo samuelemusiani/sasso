@@ -27,9 +27,8 @@ type returnNet struct {
 	Status    string `json:"status"`
 	VlanAware bool   `json:"vlanaware"`
 
-	Subnet    string `json:"subnet"`
-	Gateway   string `json:"gateway"`
-	Broadcast string `json:"broadcast"`
+	Subnet  string `json:"subnet"`
+	Gateway string `json:"gateway"`
 
 	// If the net belongs to a group
 	GroupID   uint   `json:"group_id,omitempty"`   //exhaustruct:optional
@@ -69,6 +68,8 @@ func createNet(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Network name already exists", http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrPermissionDenied):
 			http.Error(w, "Permission denied", http.StatusForbidden)
+		case errors.Is(err, proxmox.ErrNoSubnetAvailable):
+			http.Error(w, "No free subnet available, contact an administrator", http.StatusServiceUnavailable)
 		default:
 			http.Error(w, "Failed to create network", http.StatusInternalServerError)
 		}
@@ -81,10 +82,8 @@ func createNet(w http.ResponseWriter, r *http.Request) {
 		Name:      net.Alias, // This is correct. For the user the name is the alias.
 		Status:    net.Status,
 		VlanAware: net.VlanAware,
-		// The addresses are not known yet when the net is created
-		Subnet:    "",
-		Gateway:   "",
-		Broadcast: "",
+		Subnet:    net.Subnet,
+		Gateway:   net.Gateway,
 	}
 
 	w.WriteHeader(http.StatusCreated)
@@ -108,21 +107,6 @@ func listNets(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	f := func(s, errMsg string) string {
-		if s == "" {
-			return ""
-		}
-
-		tmp := strings.SplitN(s, "/", 2)
-		if len(tmp) != 2 {
-			logger.Error(errMsg, "value", s)
-
-			return s
-		}
-
-		return tmp[0]
-	}
-
 	returnableNets := make([]returnNet, 0, len(nets))
 	for _, net := range nets {
 		returnableNets = append(returnableNets, returnNet{
@@ -131,8 +115,7 @@ func listNets(w http.ResponseWriter, r *http.Request) {
 			Status:    net.Status,
 			VlanAware: net.VlanAware,
 			Subnet:    net.Subnet,
-			Gateway:   f(net.Gateway, "Invalid gateway format"),
-			Broadcast: f(net.Broadcast, "Invalid broadcast format"),
+			Gateway:   net.Gateway,
 		})
 	}
 
@@ -159,8 +142,7 @@ func listNets(w http.ResponseWriter, r *http.Request) {
 				Status:    net.Status,
 				VlanAware: net.VlanAware,
 				Subnet:    net.Subnet,
-				Gateway:   f(net.Gateway, "Invalid gateway format"),
-				Broadcast: f(net.Broadcast, "Invalid broadcast format"),
+				Gateway:   net.Gateway,
 				GroupID:   g.ID,
 				GroupName: g.Name,
 				GroupRole: g.Role,
@@ -376,14 +358,13 @@ func internalListNets(w http.ResponseWriter, _ *http.Request) {
 		}
 
 		returnNets = append(returnNets, internal.Net{
-			ID:        n.ID,
-			Zone:      n.Zone,
-			Name:      n.Name,
-			Tag:       n.Tag,
-			Subnet:    n.Subnet,
-			Gateway:   n.Gateway,
-			Broadcast: n.Broadcast,
-			UserIDs:   users,
+			ID:      n.ID,
+			Zone:    n.Zone,
+			Name:    n.Name,
+			Tag:     n.Tag,
+			Subnet:  n.Subnet,
+			Gateway: n.Gateway,
+			UserIDs: users,
 		})
 	}
 
@@ -393,45 +374,6 @@ func internalListNets(w http.ResponseWriter, _ *http.Request) {
 	if err != nil {
 		slog.Error("Failed to encode nets", "err", err)
 		http.Error(w, "Failed to encode networks", http.StatusInternalServerError)
-
-		return
-	}
-}
-
-func internalUpdateNet(w http.ResponseWriter, r *http.Request) {
-	idStr := chi.URLParam(r, "id")
-
-	id, err := strconv.ParseUint(idStr, 10, 32)
-	if err != nil {
-		slog.Error("Invalid net ID", "err", err)
-		http.Error(w, "Invalid net ID", http.StatusBadRequest)
-
-		return
-	}
-
-	var n internal.Net
-	if err := json.NewDecoder(r.Body).Decode(&n); err != nil {
-		slog.Error("Failed to decode net", "err", err)
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-
-		return
-	}
-
-	dbNet, err := db.GetNetByID(uint(id))
-	if err != nil {
-		slog.Error("Failed to get net by ID", "netID", id, "err", err)
-		http.Error(w, "Net not found", http.StatusNotFound)
-
-		return
-	}
-
-	dbNet.Subnet = n.Subnet
-	dbNet.Gateway = n.Gateway
-	dbNet.Broadcast = n.Broadcast
-
-	if err := db.UpdateVNet(dbNet); err != nil {
-		slog.Error("Failed to update net", "netID", id, "err", err)
-		http.Error(w, "Failed to update net", http.StatusInternalServerError)
 
 		return
 	}

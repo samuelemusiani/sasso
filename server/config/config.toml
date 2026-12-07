@@ -101,6 +101,12 @@ public_ip = "1.2.3.4"
 min_port = 20000
 max_port = 40000
 
+[network]
+# usable_subnet is the address block where the subnets for new nets are taken
+# from. Each new subnet has the new_subnet_prefix prefix length. 
+usable_subnet = "10.254.0.0/16"
+new_subnet_prefix = 29
+
 [limits]
 # Maximum number of groups a user can own
 max_groups_per_user = 20

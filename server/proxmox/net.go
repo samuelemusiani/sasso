@@ -28,6 +28,7 @@ var (
 	ErrVNetHasActiveInterfaces = errors.New("VNet has active interfaces")
 	ErrVNetNameExists          = errors.New("VNet name already exists")
 	ErrVNetHasTaggedInterfaces = errors.New("VNet has tagged interfaces")
+	ErrNoSubnetAvailable       = errors.New("no subnet available")
 
 	AllNetStates = []VMStatus{
 		VNetStatusUnknown,
@@ -200,6 +201,10 @@ func CreateNewNet(userID uint, name string, vlanaware bool, groupID *uint) (*db.
 			return nil, ErrInsufficientResources
 		case errors.Is(err, db.ErrNotFound):
 			return nil, ErrNotFound
+		case errors.Is(err, db.ErrNoSubnetAvailable):
+			logger.Error("No subnet available for creating network for group", "groupID", *groupID)
+
+			return nil, ErrNoSubnetAvailable
 		case err != nil:
 			logger.Error("Failed to create network for group", "groupID", *groupID, "error", err)
 
@@ -207,7 +212,13 @@ func CreateNewNet(userID uint, name string, vlanaware bool, groupID *uint) (*db.
 		}
 	} else {
 		net, err = db.CreateNetForUser(userID, netName, name, cNetwork.SDNZone, tag, vlanaware, string(VNetStatusPreCreating))
-		if err != nil {
+
+		switch {
+		case errors.Is(err, db.ErrNoSubnetAvailable):
+			logger.Error("No subnet available for creating network for user", "userID", userID)
+
+			return nil, ErrNoSubnetAvailable
+		case err != nil:
 			logger.Error("Failed to create network for user", "userID", userID, "error", err)
 
 			return nil, err

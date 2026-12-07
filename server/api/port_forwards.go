@@ -184,14 +184,19 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	isGatewayOrBroadcast, err := db.IsAddressAGatewayOrBroadcast(req.DestIP)
+	net, err := db.GetVNetBySubnet(foundSubnet)
 	if err != nil {
-		http.Error(w, "Failed to check if DestIP is a gateway or broadcast address", http.StatusInternalServerError)
+		http.Error(w, "Failed to get VNet for subnet", http.StatusInternalServerError)
 
 		return
 	}
 
-	if isGatewayOrBroadcast {
+	// The network address was already excluded above
+	destIP := addr.GetAddress()
+	gateway := ipaddr.NewIPAddressString(net.Gateway).GetAddress()
+	broadcast := ipaddr.NewIPAddressString(foundSubnet).GetAddress().GetUpper().WithoutPrefixLen()
+
+	if destIP.Equal(gateway) || destIP.Equal(broadcast) {
 		http.Error(w, "DestIP cannot be a gateway or broadcast address", http.StatusBadRequest)
 
 		return
@@ -203,13 +208,6 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 	randPort, err := db.GetRandomAvailableOutPort(portForwards.MinPort, portForwards.MaxPort)
 	if err != nil {
 		http.Error(w, "Failed to get random available out port", http.StatusInternalServerError)
-
-		return
-	}
-
-	net, err := db.GetVNetBySubnet(foundSubnet)
-	if err != nil {
-		http.Error(w, "Failed to get VNet for subnet", http.StatusInternalServerError)
 
 		return
 	}

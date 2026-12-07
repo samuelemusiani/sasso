@@ -210,7 +210,7 @@ linters:
       enforce-patterns:
         - '^samuelemusiani/sasso/.*$'
       ignore-patterns:
-        - '^samuelemusiani/sasso/(server|router|vpn)/db\..*$'
+        - '^samuelemusiani/sasso/(server|vpn)/db\..*$'
       # An empty literal is a deliberate zero value
       allow-empty: true
 

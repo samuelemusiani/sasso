@@ -24,9 +24,9 @@ type Interface struct {
 	VNet    string
 	VNetID  uint32
 
-	Subnet    string
-	RouterIP  string
-	Broadcast string
+	Subnet string
+	// Address of the router in the subnet, without prefix length
+	RouterIP string
 
 	// Name of the interface on the gateway. enpXsY or ethX or similar
 	FirewallInterfaceName string
@@ -60,12 +60,12 @@ type Gateway interface {
 	// Initialize the gateway with the given configuration. This should be called
 	// once before any other method.
 	Init(c config.Gateway) error
-	NewInterface(vnet string, vnetID uint32, subnet, routerIP, broadcast string) (*Interface, error)
+	NewInterface(vnet string, vnetID uint32, subnet, routerIP string) (*Interface, error)
 	RemoveInterface(id uint) error
-	// VerifyInterface checks if the given interface is correctly configured on the
-	// gateway. It returns true if the interface is correctly configured, false
-	// otherwise
-	VerifyInterface(dbIface *Interface) (bool, error)
+	// VerifyInterface checks if the interface with the LocalID of iface is
+	// configured on the gateway as described by the other fields of iface. It
+	// returns true if the interface is correctly configured, false otherwise
+	VerifyInterface(iface *Interface) (bool, error)
 	// GetAllInterfaces returns all the interfaces configured on the gateway. This
 	// can be used to check if the current applied status is consistent with
 	// wanted status.
