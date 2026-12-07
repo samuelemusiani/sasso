@@ -157,7 +157,7 @@ function deleteBackup(backupID: string) {
     })
     .catch((err) => {
       console.error('Failed to delete backup:', err)
-      toastError(`Failed to send delete request for backup.`)
+      toastError('Failed to send delete request for backup: ' + err.response?.data)
     })
     .finally(() => {
       showDeleteModal.value = false
@@ -181,7 +181,7 @@ function protectBackup(backupID: string, protect: boolean) {
     })
     .catch((err) => {
       console.error('Failed to toggle backup protection:', err)
-      toastError(`Failed to toggle protection for backup.`)
+      toastError('Failed to toggle protection for backup: ' + err.response?.data)
     })
     .finally(() => {
       loading.stop('backup', backupID, 'protect')

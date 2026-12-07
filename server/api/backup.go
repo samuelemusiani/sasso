@@ -410,6 +410,10 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Max protected backups reached", http.StatusBadRequest)
 
 			return
+		case errors.Is(err, proxmox.ErrPendingBackupRequest):
+			http.Error(w, "There is already a pending backup request for this backup", http.StatusBadRequest)
+
+			return
 		case errors.Is(err, proxmox.ErrInvalidVMState):
 			http.Error(w, "Invalid VM state", http.StatusConflict)
 

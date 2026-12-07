@@ -149,7 +149,7 @@ func IsAPendingBackupRequest(vmID uint) (bool, error) {
 	var count int64
 
 	result := db.Model(&BackupRequest{}).
-		Where(&BackupRequest{ID: vmID, Type: "pending"}).
+		Where("vm_id = ? AND status = ?", vmID, "pending").
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check for pending backup request: %w", result.Error)
@@ -162,7 +162,7 @@ func IsAPendingBackupRequestWithVolid(vmID uint, volid string) (bool, error) {
 	var count int64
 
 	result := db.Model(&BackupRequest{}).
-		Where(&BackupRequest{ID: vmID, Volid: &volid, Type: "pending"}).
+		Where("vm_id = ? AND volid = ? AND status = ?", vmID, volid, "pending").
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check for pending backup request with volid: %w", result.Error)
