@@ -237,6 +237,11 @@ func deleteBackup(w http.ResponseWriter, r *http.Request) {
 
 	backupid := chi.URLParam(r, "backupid")
 
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
+
 	id, err := proxmox.DeleteBackup(r.Context(), userID, groupID, vm.ID, backupid, vm.CreatedAt)
 	if err != nil {
 		switch {
@@ -398,6 +403,11 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 
 		return
 	}
+
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
 
 	protected, err := proxmox.ProtectBackup(r.Context(), uint64(userID), vm.ID, backupid, vm.CreatedAt, reqBody.Protected)
 	if err != nil {

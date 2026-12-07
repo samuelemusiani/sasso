@@ -1809,12 +1809,22 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if r.Volid == nil {
 			slog.Error("Can't delete backup. Volid is nil", "id", r.ID)
 
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
 			continue
 		}
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
 			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -1894,12 +1904,22 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if r.Volid == nil {
 			slog.Error("Can't restore backup. Volid is nil", "id", r.ID)
 
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
 			continue
 		}
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
-			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
+			logger.Error("Can't restore backup. Not found on cluster resources", "vmid", r.VMID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -2155,7 +2175,12 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
-			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
+			logger.Error("Can't create backup. Not found on cluster resources", "vmid", r.VMID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -2170,6 +2195,11 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		notes, err := generateBackNotes(r.Name, r.Notes, r.OwnerID, r.OwnerType)
 		if err != nil {
 			logger.Error("failed to generate backup notes", "error", err)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
