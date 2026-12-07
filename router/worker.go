@@ -33,7 +33,7 @@ func checkConfig(c config.Server) error {
 	return nil
 }
 
-func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, networkConf config.Network, gtw gateway.Gateway, firewall fw.Firewall) {
+func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, gtw gateway.Gateway, firewall fw.Firewall) {
 	logger.Info("Worker started")
 
 	var (
@@ -55,14 +55,13 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 	for i, iface := range interfaces {
 		// Only the fields used to configure the gateway are needed here
 		tmpNets[i] = internal.Net{
-			ID:        0,
-			Zone:      "",
-			Name:      iface.VNet,
-			Tag:       iface.VNetID,
-			Subnet:    iface.Subnet,
-			Gateway:   iface.RouterIP,
-			Broadcast: iface.Broadcast,
-			UserIDs:   nil,
+			ID:      0,
+			Zone:    "",
+			Name:    iface.VNet,
+			Tag:     iface.VNetID,
+			Subnet:  iface.Subnet,
+			Gateway: iface.RouterIP,
+			UserIDs: nil,
 		}
 	}
 
@@ -123,15 +122,18 @@ start_loop:
 			continue
 		}
 
-		oldNets := make([]internal.Net, len(nets))
-		copy(oldNets, nets)
+		// The server allocates the addresses when a net is created, so they
+		// should never be empty. A net without them cannot be configured and
+		// cannot be stored in the DB, so it is skipped.
+		nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
+			if n.Subnet == "" || n.Gateway == "" {
+				logger.Error("net from main server has empty addresses, skipping it", "vnet", n.Name)
 
-		nets, err = fillNetsEmptyFields(networkConf, nets)
-		if err != nil {
-			logger.Error("failed to fill nets empty fields", "error", err)
+				return true
+			}
 
-			continue
-		}
+			return false
+		})
 
 		err = updateDBWithServerNets(nets)
 		if err != nil {
@@ -141,11 +143,6 @@ start_loop:
 		err = applyNetsToGateway(logger, gtw, nets)
 		if err != nil {
 			logger.Error("failed to apply nets to gateway", "error", err)
-		}
-
-		err = pushNetsToMainServer(parentCtx, logger, conf, oldNets, nets)
-		if err != nil {
-			logger.Error("failed to update VNets", "error", err)
 		}
 
 		// ----- port forwards -----
@@ -169,33 +166,6 @@ start_loop:
 			logger.Error("failed to apply port forwards to firewall", "error", err)
 		}
 	}
-}
-
-// pushNetsToMainServer takes care of updating the nets on the main server with
-// the correct subnet, gateway and broadcast fields that we have assigned locally.
-func pushNetsToMainServer(parentCtx context.Context, logger *slog.Logger, conf config.Server, oldNets, currentNets []internal.Net) error {
-	for _, n := range currentNets {
-		oldNetIndex := slices.IndexFunc(oldNets, func(on internal.Net) bool {
-			return on.Tag == n.Tag
-		})
-
-		if oldNetIndex == -1 {
-			return fmt.Errorf("failed to find old net with tag %d", n.Tag)
-		}
-
-		if oldNets[oldNetIndex].Subnet == n.Subnet && oldNets[oldNetIndex].Gateway == n.Gateway && oldNets[oldNetIndex].Broadcast == n.Broadcast {
-			continue
-		}
-
-		err := internal.UpdateNet(parentCtx, conf.Endpoint, conf.Secret, n)
-		if err != nil {
-			return fmt.Errorf("failed to update net on main server: %w", err)
-		}
-
-		logger.Info("Updated net on main server", "vnet", n.Name)
-	}
-
-	return nil
 }
 
 func updateDBWithServerPortForwards(pfs []internal.PortForward) error {
@@ -224,11 +194,10 @@ func updateDBWithServerNets(nets []internal.Net) error {
 
 	for _, n := range nets {
 		dbInterfaces = append(dbInterfaces, db.Interface{
-			VNet:      n.Name,
-			VNetID:    n.Tag,
-			Subnet:    n.Subnet,
-			RouterIP:  n.Gateway,
-			Broadcast: n.Broadcast,
+			VNet:     n.Name,
+			VNetID:   n.Tag,
+			Subnet:   n.Subnet,
+			RouterIP: n.Gateway,
 		})
 	}
 
@@ -238,41 +207,6 @@ func updateDBWithServerNets(nets []internal.Net) error {
 	}
 
 	return nil
-}
-
-// fillNetsEmptyFields fills the subnet, gateway and broadcast fields of the
-// nets if they are empty.
-func fillNetsEmptyFields(netConf config.Network, nets []internal.Net) ([]internal.Net, error) {
-	var err error
-
-	subnets := make([]string, 0)
-
-	for i := range nets {
-		if nets[i].Subnet == "" {
-			nets[i].Subnet, err = nextAvailableSubnet(netConf.UsableSubnet, netConf.NewSubnetPrefix, subnets)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get next available subnet: %w", err)
-			}
-
-			subnets = append(subnets, nets[i].Subnet)
-		}
-
-		if nets[i].Gateway == "" {
-			nets[i].Gateway, err = gatewayAddressFromSubnet(nets[i].Subnet)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get gateway address from subnet: %w", err)
-			}
-		}
-
-		if nets[i].Broadcast == "" {
-			nets[i].Broadcast, err = getBroadcastAddressFromSubnet(nets[i].Subnet)
-			if err != nil {
-				return nil, fmt.Errorf("failed to get broadcast address from subnet: %w", err)
-			}
-		}
-	}
-
-	return nets, nil
 }
 
 // applyNetsToGateway applies the nets passed to the gateway. It takes the
@@ -314,13 +248,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 			continue
 		}
 
-		// This should not happen because this function is called after fillNetsEmptyFields,
-		// but we check it just in case
-		if n.Subnet == "" || n.Gateway == "" || n.Broadcast == "" {
-			return fmt.Errorf("net %s has empty fields, cannot create interface on gateway", n.Name)
-		}
-
-		_, err := gtw.NewInterface(n.Name, n.Tag, n.Subnet, n.Gateway, n.Broadcast)
+		_, err := gtw.NewInterface(n.Name, n.Tag, n.Subnet, n.Gateway)
 		if err != nil {
 			return fmt.Errorf("failed to create new interface on gateway: %w", err)
 		}
@@ -335,7 +263,16 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 			continue
 		}
 
-		ok, err := gtw.VerifyInterface(iface)
+		// Compare the link with the net from the main server, not with what
+		// GetAllInterfaces read from the link itself
+		ok, err := gtw.VerifyInterface(&gateway.Interface{
+			LocalID:               iface.LocalID,
+			VNet:                  n.Name,
+			VNetID:                n.Tag,
+			Subnet:                n.Subnet,
+			RouterIP:              n.Gateway,
+			FirewallInterfaceName: iface.FirewallInterfaceName,
+		})
 		if err != nil {
 			return fmt.Errorf("failed to verify interface on gateway: %w", err)
 		}
@@ -353,7 +290,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 
 		logger.Info("Removed inconsistent interface from gateway", "name", iface.FirewallInterfaceName)
 
-		_, err = gtw.NewInterface(n.Name, n.Tag, n.Subnet, n.Gateway, n.Broadcast)
+		_, err = gtw.NewInterface(n.Name, n.Tag, n.Subnet, n.Gateway)
 		if err != nil {
 			return fmt.Errorf("failed to create new interface on gateway: %w", err)
 		}

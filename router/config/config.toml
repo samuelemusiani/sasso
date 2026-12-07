@@ -12,10 +12,6 @@ database = "sasso-router"
 host = "localhost"
 port = 5432
 
-[network]
-usable_subnet = "10.254.0.0/16"
-new_subnet_prefix = 29
-
 [gateway]
 type = "linux" # Only possible value :)
 

@@ -7,9 +7,8 @@ type Net struct {
 	Name string `json:"name"` // Name of the VNet in Proxmox
 	Tag  uint32 `json:"tag"`  // VXLAN tag in Proxmox
 
-	Subnet    string `json:"subnet"`    // CIDR notation of the subnet
-	Gateway   string `json:"gateway"`   // IP address of the gateway
-	Broadcast string `json:"broadcast"` // Broadcast address of the subnet
+	Subnet  string `json:"subnet"`  // CIDR notation of the subnet
+	Gateway string `json:"gateway"` // IP address of the gateway, without prefix length
 
 	UserIDs []uint `json:"user_ids"` // IDs of users who have access to this network
 }

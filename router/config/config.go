@@ -5,7 +5,6 @@ import "github.com/BurntSushi/toml"
 type Config struct {
 	Server   Server   `toml:"server"`
 	Database Database `toml:"database"` // DONE
-	Network  Network  `toml:"network"`  // DONE
 	Gateway  Gateway  `toml:"gateway"`  // DONE
 	Firewall Firewall `toml:"firewall"` // DONE
 }
@@ -13,11 +12,6 @@ type Config struct {
 type Server struct {
 	Endpoint string `toml:"endpoint"`
 	Secret   string `toml:"secret"`
-}
-
-type Network struct {
-	UsableSubnet    string `toml:"usable_subnet"`
-	NewSubnetPrefix int    `toml:"new_subnet_prefix"`
 }
 
 type Gateway struct {

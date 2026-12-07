@@ -16,9 +16,8 @@ type Interface struct {
 	VNet   string `gorm:"not null;unique"`     // Name of the VNet
 	VNetID uint32 `gorm:"not null;primaryKey"` // ID of the VNet (VXLAN ID)
 
-	Subnet    string `gorm:"not null;unique"` // Subnet of the VNet
-	RouterIP  string `gorm:"not null;unique"` // Router IP of the VNet
-	Broadcast string `gorm:"not null"`        // Broadcast address of the VNet
+	Subnet   string `gorm:"not null;unique"` // Subnet of the VNet
+	RouterIP string `gorm:"not null;unique"` // Router IP of the VNet, without prefix length
 
 	FirewallInterfaceName string `gorm:"not null"` // Name of the interface on the firewall
 }
@@ -29,15 +28,6 @@ func initInterfaces() error {
 
 func SaveInterface(iface Interface) error {
 	return db.Create(&iface).Error
-}
-
-func GetAllUsedSubnets() ([]string, error) {
-	var subnets []string
-	if err := db.Model(&Interface{}).Pluck("subnet", &subnets).Error; err != nil {
-		return nil, err
-	}
-
-	return subnets, nil
 }
 
 func GetAllInterfaces() ([]Interface, error) {

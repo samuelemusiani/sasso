@@ -4,8 +4,14 @@ import (
 	"errors"
 	"fmt"
 
+	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"gorm.io/gorm"
 )
+
+// subnetAllocationLockKey names the transaction-level advisory lock taken by
+// allocateSubnetTransaction, so two nets created at the same time never get
+// the same free subnet. Postgres turns it into the lock key with hashtext.
+const subnetAllocationLockKey = "sasso:net-subnet-allocation"
 
 type Net struct {
 	ID        uint  `gorm:"primaryKey"`
@@ -18,9 +24,10 @@ type Net struct {
 	Tag       uint32 `gorm:"not null;uniqueIndex"` // Unique tag for the network
 	VlanAware bool   `gorm:"not null;default:false"`
 
-	Subnet    string `gorm:"not null"`
-	Gateway   string `gorm:"not null"`
-	Broadcast string `gorm:"not null"`
+	// Allocated by CreateNetForUser and CreateNetForGroup. The partial unique
+	// index is a backstop against giving the same subnet to two nets.
+	Subnet  string `gorm:"not null;uniqueIndex:idx_nets_subnet,where:subnet <> ''"`
+	Gateway string `gorm:"not null"` // Address without prefix length
 
 	Status string `gorm:"type:varchar(20);not null;default:'unknown';check:status IN ('unknown','pending','ready','reconfiguring','creating','deleting','pre-creating','pre-deleting')"`
 
@@ -156,20 +163,9 @@ func GetSubnetsByGroupID(groupID uint) ([]string, error) {
 	return subnets, nil
 }
 
-func IsAddressAGatewayOrBroadcast(address string) (bool, error) {
-	var count int64
-
-	addressLike := address + "/%"
-
-	if err := db.Model(&Net{}).Where("gateway LIKE ? OR broadcast LIKE ?", addressLike, addressLike).Count(&count).Error; err != nil {
-		return false, fmt.Errorf("failed to check if address is a gateway or broadcast: %w", err)
-	}
-
-	return count > 0, nil
-}
-
 // CreateNetForUser only creates a network for a user in the DB. It does
-// not create the network in Proxmox
+// not create the network in Proxmox. It allocates the subnet of the net and
+// returns ErrNoSubnetAvailable if no subnet is free.
 func CreateNetForUser(userID uint, name, alias, zone string, tag uint32, vlanAware bool, status string) (*Net, error) {
 	net := &Net{
 		Name:      name,
@@ -182,8 +178,21 @@ func CreateNetForUser(userID uint, name, alias, zone string, tag uint32, vlanAwa
 		Status:    status,
 	}
 
-	if err := db.Create(net).Error; err != nil {
-		return nil, fmt.Errorf("failed to create network for user: %w", err)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		err := allocateSubnetTransaction(tx, net)
+		if err != nil {
+			return err
+		}
+
+		err = tx.Create(net).Error
+		if err != nil {
+			return fmt.Errorf("failed to create network for user: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	logger.Debug("Created network for user", "userID", userID, "netName", net.Name, "zone", net.Zone, "tag", net.Tag, "vlanAware", net.VlanAware)
@@ -193,8 +202,8 @@ func CreateNetForUser(userID uint, name, alias, zone string, tag uint32, vlanAwa
 
 // CreateNetForGroup only creates a network for a group in the DB. It does
 // not create the network in Proxmox. It returns ErrInsufficientResources if
-// the group has no free net. The row of the group stays locked until the net
-// is created.
+// the group has no free net and ErrNoSubnetAvailable if no subnet is free. The
+// row of the group stays locked until the net is created.
 func CreateNetForGroup(groupID uint, name, alias, zone string, tag uint32, vlanAware bool, status string) (*Net, error) {
 	net := &Net{
 		Name:      name,
@@ -222,6 +231,11 @@ func CreateNetForGroup(groupID uint, name, alias, zone string, tag uint32, vlanA
 			return ErrInsufficientResources
 		}
 
+		err = allocateSubnetTransaction(tx, net)
+		if err != nil {
+			return err
+		}
+
 		err = tx.Create(net).Error
 		if err != nil {
 			return fmt.Errorf("failed to create network for group: %w", err)
@@ -236,6 +250,51 @@ func CreateNetForGroup(groupID uint, name, alias, zone string, tag uint32, vlanA
 	logger.Debug("Created network for group", "groupID", groupID, "netName", net.Name, "zone", net.Zone, "tag", net.Tag, "vlanAware", net.VlanAware)
 
 	return net, nil
+}
+
+// allocateSubnetTransaction sets the subnet and gateway of net to
+// the first block of the configured usable subnet that does not overlap the
+// subnet of any net, whatever its status. The advisory lock is held until the
+// end of tx, so concurrent creations allocate one after the other. It returns
+// ErrNoSubnetAvailable if every block is in use.
+func allocateSubnetTransaction(tx *gorm.DB, net *Net) error {
+	err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", subnetAllocationLockKey).Error
+	if err != nil {
+		return fmt.Errorf("failed to lock subnet allocation: %w", err)
+	}
+
+	var usedSubnets []string
+
+	err = tx.Model(&Net{}).Where("subnet <> ''").Pluck("subnet", &usedSubnets).Error
+	if err != nil {
+		return fmt.Errorf("failed to get used subnets: %w", err)
+	}
+
+	used := ipaddr.NewTrie[*ipaddr.IPAddress]()
+
+	for _, s := range usedSubnets {
+		addr := ipaddr.NewIPAddressString(s).GetAddress()
+		if addr == nil || !addr.IsIPv4() {
+			return fmt.Errorf("used subnet %q is not a valid IPv4 subnet", s)
+		}
+
+		used.Add(addr)
+	}
+
+	iterator := ipaddr.NewIPAddressString(network.UsableSubnet).GetAddress().SetPrefixLen(network.NewSubnetPrefix).PrefixIterator()
+	for iterator.HasNext() {
+		n := iterator.Next()
+		if used.ElementContains(n) || used.ElementsContainedBy(n) != nil {
+			continue
+		}
+
+		net.Subnet = n.String()
+		net.Gateway = n.GetUpper().Increment(-1).WithoutPrefixLen().String()
+
+		return nil
+	}
+
+	return ErrNoSubnetAvailable
 }
 
 func GetVNetsWithStatus(status string) ([]Net, error) {

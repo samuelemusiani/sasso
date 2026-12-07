@@ -258,7 +258,6 @@ func Init(apiLogger *slog.Logger, c Config) error {
 		r.Use(auth.AuthMiddleware(c.InternalSecret))
 
 		r.Get("/net", internalListNets)
-		r.Put("/net/{id}", internalUpdateNet)
 
 		r.Get("/vpn/wireguard", internalWireguardPeers)
 		r.Put("/vpn/wireguard", internalUpdateWireguardPeer)

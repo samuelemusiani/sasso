@@ -15,6 +15,7 @@ type Config struct {
 	Notifications Notifications `toml:"notifications"`
 	PortForwards  PortForwards  `toml:"port_forwards"`
 	Limits        Limits        `toml:"limits"`
+	Network       Network       `toml:"network"`
 }
 
 type Server struct {
@@ -97,6 +98,11 @@ type PortForwards struct {
 	MaxPort  uint16 `toml:"max_port"`
 	MinPort  uint16 `toml:"min_port"`
 	PublicIP string `toml:"public_ip"`
+}
+
+type Network struct {
+	UsableSubnet    string `toml:"usable_subnet"`
+	NewSubnetPrefix int    `toml:"new_subnet_prefix"`
 }
 
 type Limits struct {

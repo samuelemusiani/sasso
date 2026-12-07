@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	gormlogger "gorm.io/gorm/logger"
@@ -21,22 +22,27 @@ var (
 	// Limits given to a user by CreateUser when the caller leaves them at zero
 	newUserLimits config.NewUserLimits
 
+	// Address block and prefix length for allocating new subnets
+	network config.Network
+
 	ErrNotFound              = errors.New("record not found")
 	ErrForbidden             = errors.New("forbidden")
 	ErrAlreadyExists         = errors.New("record already exists")
 	ErrInsufficientResources = errors.New("insufficient resources")
 	ErrResourcesInUse        = errors.New("resources are in use")
+	ErrNoSubnetAvailable     = errors.New("no subnet available")
 )
 
-func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits) error {
+func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits, net config.Network) error {
 	logger = dbLogger
 
-	if err := checkConfig(&c, &newUser); err != nil {
+	if err := checkConfig(&c, &newUser, &net); err != nil {
 		return err
 	}
 
 	// Set before initUsers, which creates the admin user
 	newUserLimits = newUser
+	network = net
 
 	var err error
 
@@ -177,7 +183,7 @@ func initGlobals() error {
 	return nil
 }
 
-func checkConfig(c *config.Database, newUser *config.NewUserLimits) error {
+func checkConfig(c *config.Database, newUser *config.NewUserLimits, net *config.Network) error {
 	if c.User == "" {
 		return errors.New("database user is empty")
 	}
@@ -212,6 +218,16 @@ func checkConfig(c *config.Database, newUser *config.NewUserLimits) error {
 
 	if newUser.MaxNets == 0 {
 		return errors.New("new user max nets cannot be zero")
+	}
+
+	block, err := ipaddr.NewIPAddressString(net.UsableSubnet).ToAddress()
+	if err != nil || block == nil || !block.IsIPv4() || !block.IsPrefixBlock() {
+		return fmt.Errorf("network usable subnet %q is not an IPv4 prefix like 10.254.0.0/16", net.UsableSubnet)
+	}
+
+	blockPrefix := block.GetPrefixLen().Len()
+	if net.NewSubnetPrefix < blockPrefix || net.NewSubnetPrefix > 30 {
+		return fmt.Errorf("network new subnet prefix %d must be between %d (the prefix of the usable subnet) and 30", net.NewSubnetPrefix, blockPrefix)
 	}
 
 	return nil

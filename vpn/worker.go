@@ -66,14 +66,13 @@ func dbNetsToInternal(dbNets []db.Net) []internal.Net {
 		}
 
 		internalNets[i] = internal.Net{
-			ID:        n.ID,
-			Zone:      n.Zone,
-			Name:      n.Name,
-			Tag:       n.Tag,
-			Subnet:    n.Subnet,
-			Gateway:   n.Gateway,
-			Broadcast: n.Broadcast,
-			UserIDs:   userIDs,
+			ID:      n.ID,
+			Zone:    n.Zone,
+			Name:    n.Name,
+			Tag:     n.Tag,
+			Subnet:  n.Subnet,
+			Gateway: n.Gateway,
+			UserIDs: userIDs,
 		}
 	}
 
@@ -424,7 +423,7 @@ func fetchNetsFromServerAndFilter(parentCtx context.Context, serverConfig config
 
 	newNets := make([]internal.Net, 0, len(nets))
 	for _, n := range nets {
-		if n.Subnet == "" || n.Gateway == "" || n.Broadcast == "" {
+		if n.Subnet == "" || n.Gateway == "" {
 			continue
 		}
 
@@ -445,13 +444,12 @@ func updateDBWithNets(nets []internal.Net) error {
 		}
 
 		dbNets[i] = db.Net{
-			Zone:      n.Zone,
-			Name:      n.Name,
-			Tag:       n.Tag,
-			Subnet:    n.Subnet,
-			Gateway:   n.Gateway,
-			Broadcast: n.Broadcast,
-			UserIDs:   dbUserIDs,
+			Zone:    n.Zone,
+			Name:    n.Name,
+			Tag:     n.Tag,
+			Subnet:  n.Subnet,
+			Gateway: n.Gateway,
+			UserIDs: dbUserIDs,
 		}
 	}
 

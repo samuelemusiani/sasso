@@ -8,9 +8,8 @@ type Net struct {
 	Name string `gorm:"not null"`
 	Tag  uint32 `gorm:"not null"`
 
-	Subnet    string `gorm:"not null"` // CIDR notation of the subnet
-	Gateway   string `gorm:"not null"` // IP address of the gateway
-	Broadcast string `gorm:"not null"` // Broadcast address of the subnet
+	Subnet  string `gorm:"not null"` // CIDR notation of the subnet
+	Gateway string `gorm:"not null"` // IP address of the gateway
 
 	UserIDs []NetUserID `gorm:"foreignKey:NetID;constraint:OnDelete:CASCADE;"`
 }
