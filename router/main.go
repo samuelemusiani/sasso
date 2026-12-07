@@ -11,7 +11,6 @@ import (
 
 	"samuelemusiani/sasso/pkg/cli"
 	"samuelemusiani/sasso/router/config"
-	"samuelemusiani/sasso/router/db"
 	"samuelemusiani/sasso/router/fw"
 	"samuelemusiani/sasso/router/gateway"
 )
@@ -110,17 +109,6 @@ func main() {
 	firewall := fw.Get()
 	if firewall == nil {
 		slog.Error("Firewall is not initialized")
-		os.Exit(1)
-	}
-
-	// Database
-	slog.Debug("Initializing database")
-
-	dbLogger := slog.With("module", "db")
-
-	err = db.Init(dbLogger, c.Database)
-	if err != nil {
-		slog.Error("Failed to initialize database", "error", err)
 		os.Exit(1)
 	}
 

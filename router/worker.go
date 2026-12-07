@@ -11,7 +11,6 @@ import (
 
 	"samuelemusiani/sasso/internal"
 	"samuelemusiani/sasso/router/config"
-	"samuelemusiani/sasso/router/db"
 	"samuelemusiani/sasso/router/fw"
 	"samuelemusiani/sasso/router/gateway"
 )
@@ -36,48 +35,13 @@ func checkConfig(c config.Server) error {
 func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, gtw gateway.Gateway, firewall fw.Firewall) {
 	logger.Info("Worker started")
 
-	var (
-		timeToSleep time.Duration
-		err         error
-	)
+	// failed is true if any part of the last cycle failed
+	failed := false
 
-	// The first time this worker runs we restore the status from the DB
-
-	interfaces, err := db.GetAllInterfaces()
-	tmpNets := make([]internal.Net, len(interfaces))
-
-	if err != nil {
-		logger.Error("failed to get all interfaces from database", "error", err)
-
-		goto start_loop
-	}
-
-	for i, iface := range interfaces {
-		// Only the fields used to configure the gateway are needed here
-		tmpNets[i] = internal.Net{
-			ID:      0,
-			Zone:    "",
-			Name:    iface.VNet,
-			Tag:     iface.VNetID,
-			Subnet:  iface.Subnet,
-			Gateway: iface.RouterIP,
-			UserIDs: nil,
-		}
-	}
-
-	err = applyNetsToGateway(logger, gtw, tmpNets)
-	if err != nil {
-		logger.Error("failed to apply nets to gateway", "error", err)
-
-		goto start_loop
-	}
-
-start_loop:
 	for {
-		if err != nil {
+		timeToSleep := 5 * time.Second
+		if failed {
 			timeToSleep = 10 * time.Second
-		} else {
-			timeToSleep = 5 * time.Second
 		}
 
 		select {
@@ -89,124 +53,61 @@ start_loop:
 		}
 
 		// This worker takes care of two things:
-		// 1. Nets (interfaces)
-		// 2. Port forwards
+		// 1. Nets (interfaces on the gateway)
+		// 2. Port forwards (rules on the firewall)
 		//
-		// We have 3 states for these resources:
-		// 1. Server main state (what we want)
-		// 2. Router state (what we have)
-		// 3. Router DB (what we rember we had)
-		//
-		// - The 3rd state is actually needed only if we lost the connection to the
-		// 	 main server and we want to have the last rembered state. This is the
-		//   case where the service restart and is not able to pull the status from
-		// 	 the main server.
-		// - Every time we pull an update from the server we must update the DB and
-		//   update the Router state
-		// - The DB dependecy will be removed in the future
-		// - The router state will always be based on the Server state or the last
-		//   router DB state.
-		//
-		// Flow:
-		// 1. Pull from Main server (if fail pass over)
-		// 2. Update DB (if no update from main server use last stored state)
-		// 3. Update router State (with Server state or last DB state)
-		// 4. Repeat
+		// The server state is the wanted state, the host (gateway links and
+		// firewall rules) is the current state. Each cycle fetches the server
+		// state and reconciles the host to it. Nets and port forwards are
+		// independent: if one of them cannot be fetched from the server, that
+		// part of the host is left untouched and the other is still applied.
+		failed = false
 
-		var nets []internal.Net
+		// ----- nets -----
 
-		nets, err = internal.FetchNets(parentCtx, conf.Endpoint, conf.Secret)
+		nets, err := internal.FetchNets(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
-			logger.Error("failed to get VNets with status", "error", err)
+			logger.Error("failed to get nets from main server", "error", err)
 
-			continue
-		}
+			failed = true
+		} else {
+			// The server allocates the addresses when a net is created, so they
+			// should never be empty. A net without them cannot be configured, so
+			// it is skipped.
+			nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
+				if n.Subnet == "" || n.Gateway == "" {
+					logger.Error("net from main server has empty addresses, skipping it", "vnet", n.Name)
 
-		// The server allocates the addresses when a net is created, so they
-		// should never be empty. A net without them cannot be configured and
-		// cannot be stored in the DB, so it is skipped.
-		nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
-			if n.Subnet == "" || n.Gateway == "" {
-				logger.Error("net from main server has empty addresses, skipping it", "vnet", n.Name)
+					return true
+				}
 
-				return true
+				return false
+			})
+
+			err = applyNetsToGateway(logger, gtw, nets)
+			if err != nil {
+				logger.Error("failed to apply nets to gateway", "error", err)
+
+				failed = true
 			}
-
-			return false
-		})
-
-		err = updateDBWithServerNets(nets)
-		if err != nil {
-			logger.Error("failed to update DB with server nets", "error", err)
-		}
-
-		err = applyNetsToGateway(logger, gtw, nets)
-		if err != nil {
-			logger.Error("failed to apply nets to gateway", "error", err)
 		}
 
 		// ----- port forwards -----
 
-		var portForwards []internal.PortForward
-
-		portForwards, err = internal.FetchPortForwards(parentCtx, conf.Endpoint, conf.Secret)
+		portForwards, err := internal.FetchPortForwards(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
-			logger.Error("failed to get port forwards status", "error", err)
+			logger.Error("failed to get port forwards from main server", "error", err)
 
-			continue
-		}
+			failed = true
+		} else {
+			err = applyPortForwardsToFirewall(logger, firewall, portForwards)
+			if err != nil {
+				logger.Error("failed to apply port forwards to firewall", "error", err)
 
-		err = updateDBWithServerPortForwards(portForwards)
-		if err != nil {
-			logger.Error("failed to update DB with server port forwards", "error", err)
-		}
-
-		err = applyPortForwardsToFirewall(logger, firewall, portForwards)
-		if err != nil {
-			logger.Error("failed to apply port forwards to firewall", "error", err)
+				failed = true
+			}
 		}
 	}
-}
-
-func updateDBWithServerPortForwards(pfs []internal.PortForward) error {
-	dbPfs := make([]db.PortForward, 0, len(pfs))
-
-	for _, pf := range pfs {
-		dbPfs = append(dbPfs, db.PortForward{
-			ID:       pf.ID,
-			OutPort:  pf.OutPort,
-			DestPort: pf.DestPort,
-			DestIP:   pf.DestIP,
-		})
-	}
-
-	err := db.UpdateAllPortForwards(dbPfs)
-	if err != nil {
-		return fmt.Errorf("failed to update all port forwards in database: %w", err)
-	}
-
-	return nil
-}
-
-// This function updates the DB with the nets status from the main server.
-func updateDBWithServerNets(nets []internal.Net) error {
-	dbInterfaces := make([]db.Interface, 0, len(nets))
-
-	for _, n := range nets {
-		dbInterfaces = append(dbInterfaces, db.Interface{
-			VNet:     n.Name,
-			VNetID:   n.Tag,
-			Subnet:   n.Subnet,
-			RouterIP: n.Gateway,
-		})
-	}
-
-	err := db.UpdateAllInterfaces(dbInterfaces)
-	if err != nil {
-		return fmt.Errorf("failed to update all interfaces in database: %w", err)
-	}
-
-	return nil
 }
 
 // applyNetsToGateway applies the nets passed to the gateway. It takes the

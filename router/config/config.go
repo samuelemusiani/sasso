@@ -4,7 +4,6 @@ import "github.com/BurntSushi/toml"
 
 type Config struct {
 	Server   Server   `toml:"server"`
-	Database Database `toml:"database"` // DONE
 	Gateway  Gateway  `toml:"gateway"`  // DONE
 	Firewall Firewall `toml:"firewall"` // DONE
 }
@@ -23,14 +22,6 @@ type LinuxGatewayConfig struct {
 	Port  uint16   `toml:"port"`
 	Peers []string `toml:"peers"`
 	MTU   uint16   `toml:"mtu"`
-}
-
-type Database struct {
-	User     string `toml:"user"`
-	Password string `toml:"password"`
-	Database string `toml:"database"`
-	Host     string `toml:"host"`
-	Port     uint16 `toml:"port"`
 }
 
 type Firewall struct {
