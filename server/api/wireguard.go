@@ -1,9 +1,12 @@
 package api
 
 import (
+	"crypto/ecdh"
+	"crypto/rand"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strconv"
 
@@ -12,69 +15,55 @@ import (
 	"samuelemusiani/sasso/server/db"
 )
 
-// convert from internal WireguardPeer to db WireguardPeer
-func internalWGPeerToDBWGPeer(p *internal.WireguardPeer) *db.WireguardPeer {
-	allowedIPs := make([]db.WireguardAllowedIP, len(p.AllowedIPs))
-	for i, ip := range p.AllowedIPs {
-		allowedIPs[i] = db.WireguardAllowedIP{
-			IP: ip,
-		}
-	}
-
-	return &db.WireguardPeer{
-		ID:              p.ID,
-		IP:              &p.IP,
-		PeerPrivateKey:  p.PeerPrivateKey,
-		ServerPublicKey: p.ServerPublicKey,
-		Endpoint:        p.Endpoint,
-		AllowedIPs:      allowedIPs,
-		UserID:          p.UserID,
-	}
-}
-
-// convert from db WireguardPeer to internal WireguardPeer
-func dbWGPeerToInternalWGPeer(p *db.WireguardPeer) *internal.WireguardPeer {
-	allowedIPs := make([]string, len(p.AllowedIPs))
-	for i, ip := range p.AllowedIPs {
-		allowedIPs[i] = ip.IP
-	}
-
-	ip := ""
-	if p.IP != nil {
-		ip = *p.IP
-	}
-
-	return &internal.WireguardPeer{
-		ID:              p.ID,
-		IP:              ip,
-		PeerPrivateKey:  p.PeerPrivateKey,
-		ServerPublicKey: p.ServerPublicKey,
-		Endpoint:        p.Endpoint,
-		AllowedIPs:      allowedIPs,
-		UserID:          p.UserID,
-	}
-}
-
-func internalUpdateWireguardPeer(w http.ResponseWriter, r *http.Request) {
-	var vpnUpdate internal.WireguardPeer
-	if err := json.NewDecoder(r.Body).Decode(&vpnUpdate); err != nil {
-		logger.Error("Failed to decode wireguard peer update request", "error", err)
-		http.Error(w, "Invalid request body", http.StatusBadRequest)
-
-		return
-	}
-
-	err := db.UpdateWireguardPeer(internalWGPeerToDBWGPeer(&vpnUpdate))
+// newWireguardPrivateKey returns a new base64 encoded X25519 private key,
+// clamped like the output of `wg genkey`.
+func newWireguardPrivateKey() (string, error) {
+	key, err := ecdh.X25519().GenerateKey(rand.Reader)
 	if err != nil {
-		logger.Error("Failed to update wireguard peer in DB", "error", err)
-		http.Error(w, "Failed to update VPN config", http.StatusInternalServerError)
-
-		return
+		return "", fmt.Errorf("failed to generate wireguard private key: %w", err)
 	}
+
+	b := key.Bytes()
+	b[0] &= 248
+	b[31] = (b[31] & 127) | 64
+
+	return base64.StdEncoding.EncodeToString(b), nil
+}
+
+// wireguardPublicKey returns the base64 encoded public key of the base64
+// encoded X25519 private key, like `wg pubkey`.
+func wireguardPublicKey(privateKey string) (string, error) {
+	raw, err := base64.StdEncoding.DecodeString(privateKey)
+	if err != nil {
+		return "", fmt.Errorf("private key is not valid base64: %w", err)
+	}
+
+	key, err := ecdh.X25519().NewPrivateKey(raw)
+	if err != nil {
+		return "", fmt.Errorf("private key is not a valid X25519 key: %w", err)
+	}
+
+	return base64.StdEncoding.EncodeToString(key.PublicKey().Bytes()), nil
+}
+
+// wireguardConfigFile returns the WireGuard configuration file of the peer.
+// The values that are the same for every peer come from the configuration of
+// the server.
+func wireguardConfigFile(p *db.WireguardPeer) string {
+	fileTemplate := `[Interface]
+Address = %s
+PrivateKey = %s
+
+[Peer]
+PublicKey = %s
+Endpoint = %s
+AllowedIps = %s,%s`
+
+	return fmt.Sprintf(fileTemplate, p.IP, p.PeerPrivateKey, wireguardConfig.PublicKey, wireguardConfig.Endpoint, vmsSubnet, wireguardConfig.VPNSubnet)
 }
 
 func internalWireguardPeers(w http.ResponseWriter, _ *http.Request) {
-	vpnConfigs, err := db.GetAllWireguardPeers()
+	wgPeers, err := db.GetAllWireguardPeers()
 	if err != nil {
 		logger.Error("Failed to get wireguard peers from DB", "error", err)
 		http.Error(w, "Failed to get wireguard peers", http.StatusInternalServerError)
@@ -82,14 +71,27 @@ func internalWireguardPeers(w http.ResponseWriter, _ *http.Request) {
 		return
 	}
 
-	vpns := make([]internal.WireguardPeer, 0, len(vpnConfigs))
-	for i := range vpnConfigs {
-		vpns = append(vpns, *dbWGPeerToInternalWGPeer(&vpnConfigs[i]))
+	peers := make([]internal.WireguardPeer, 0, len(wgPeers))
+
+	for _, p := range wgPeers {
+		publicKey, err := wireguardPublicKey(p.PeerPrivateKey)
+		if err != nil {
+			logger.Error("Wireguard peer has an invalid private key, skipping it", "peer_id", p.ID, "error", err)
+
+			continue
+		}
+
+		peers = append(peers, internal.WireguardPeer{
+			ID:        p.ID,
+			UserID:    p.UserID,
+			IP:        p.IP,
+			PublicKey: publicKey,
+		})
 	}
 
 	w.Header().Set("Content-Type", "application/json")
 
-	if err := json.NewEncoder(w).Encode(vpns); err != nil {
+	if err := json.NewEncoder(w).Encode(peers); err != nil {
 		logger.Error("Failed to encode wireguard peers", "error", err)
 		http.Error(w, "Failed to encode wireguard peers", http.StatusInternalServerError)
 
@@ -102,22 +104,16 @@ type returnConfig struct {
 	VPNConfig string `json:"vpn_config"`
 }
 
-type returnPendingCount struct {
-	Pending int64 `json:"pending"`
-}
-
-func getUserWireguardPeersMeta(w http.ResponseWriter, r *http.Request) {
-	userID := mustGetUserIDFromContext(r)
-
-	pending := r.URL.Query().Has("pending")
-	if pending {
-		countUserPendingWireguardPeers(userID, w, r)
-	} else {
-		returnUserWireguardPeers(userID, w, r)
+func newReturnConfig(p *db.WireguardPeer) returnConfig {
+	return returnConfig{
+		ID:        p.ID,
+		VPNConfig: base64.StdEncoding.EncodeToString([]byte(wireguardConfigFile(p))),
 	}
 }
 
-func returnUserWireguardPeers(userID uint, w http.ResponseWriter, _ *http.Request) {
+func getUserWireguardPeers(w http.ResponseWriter, r *http.Request) {
+	userID := mustGetUserIDFromContext(r)
+
 	wgPeers, err := db.GetWireguardPeerByUserID(userID)
 	if err != nil {
 		logger.Error("Failed to get wireguard peers for user from DB", "user_id", userID, "error", err)
@@ -128,16 +124,7 @@ func returnUserWireguardPeers(userID uint, w http.ResponseWriter, _ *http.Reques
 
 	returnConfigs := make([]returnConfig, 0, len(wgPeers))
 	for i := range wgPeers {
-		// New generated configs are empty, skip validation and do not return them
-		if wgPeers[i].IP == nil || *wgPeers[i].IP == "" {
-			continue
-		}
-
-		wgPeerString := dbWGPeerToInternalWGPeer(&wgPeers[i]).String()
-		returnConfigs = append(returnConfigs, returnConfig{
-			ID:        wgPeers[i].ID,
-			VPNConfig: base64.StdEncoding.EncodeToString([]byte(wgPeerString)),
-		})
+		returnConfigs = append(returnConfigs, newReturnConfig(&wgPeers[i]))
 	}
 
 	if err := json.NewEncoder(w).Encode(returnConfigs); err != nil {
@@ -148,53 +135,38 @@ func returnUserWireguardPeers(userID uint, w http.ResponseWriter, _ *http.Reques
 	}
 }
 
-func countUserPendingWireguardPeers(userID uint, w http.ResponseWriter, _ *http.Request) {
-	count, err := db.CountPendingWireguardPeersByUserID(userID)
-	if err != nil {
-		logger.Error("Failed to count pending wireguard peers for user from DB", "user_id", userID, "error", err)
-		http.Error(w, "Failed to count pending wireguard peers for user", http.StatusInternalServerError)
-
-		return
-	}
-
-	if err := json.NewEncoder(w).Encode(returnPendingCount{Pending: count}); err != nil {
-		logger.Error("Failed to encode pending wireguard peer count for user", "user_id", userID, "error", err)
-		http.Error(w, "Failed to encode pending wireguard peer count for user", http.StatusInternalServerError)
-
-		return
-	}
-}
-
 func addWireguardPeer(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
 
-	nConfigs, err := db.CountWireguardPeersByUserID(userID)
+	privateKey, err := newWireguardPrivateKey()
 	if err != nil {
-		logger.Error("failed to count wireguard peers for user", "user_id", userID, "error", err)
-		http.Error(w, "Failed to count wireguard peers for user", http.StatusInternalServerError)
-
-		return
-	}
-
-	if nConfigs >= int64(limitsConfig.MaxWireguardProfilesPerUser) {
-		http.Error(w, "Maximum number of wireguard peers reached for user", http.StatusBadRequest)
-
-		return
-	}
-
-	// To add a VPN config, we put an empty config in the DB. The actual config
-	// will be updated later by the internalUpdateVPNConfig endpoint (aka from
-	// the VPN service worker)
-
-	err = db.CreateWireguardPeer(userID)
-	if err != nil {
-		logger.Error("failed to create wireguard peer for user", "user_id", userID, "error", err)
+		logger.Error("failed to generate wireguard key for user", "user_id", userID, "error", err)
 		http.Error(w, "Failed to create wireguard peer for user", http.StatusInternalServerError)
 
 		return
 	}
 
-	w.WriteHeader(http.StatusNoContent)
+	wgPeer, err := db.CreateWireguardPeer(userID, limitsConfig.MaxWireguardProfilesPerUser, wireguardConfig.VPNSubnet, privateKey)
+	if err != nil {
+		switch {
+		case errors.Is(err, db.ErrInsufficientResources):
+			http.Error(w, "Maximum number of wireguard peers reached for user", http.StatusBadRequest)
+		case errors.Is(err, db.ErrNoAddressAvailable):
+			http.Error(w, "No free VPN address available, contact an administrator", http.StatusServiceUnavailable)
+		default:
+			logger.Error("failed to create wireguard peer for user", "user_id", userID, "error", err)
+			http.Error(w, "Failed to create wireguard peer for user", http.StatusInternalServerError)
+		}
+
+		return
+	}
+
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusCreated)
+
+	if err := json.NewEncoder(w).Encode(newReturnConfig(wgPeer)); err != nil {
+		logger.Error("Failed to encode new wireguard peer for user", "user_id", userID, "error", err)
+	}
 }
 
 func deleteWireguardPeer(w http.ResponseWriter, r *http.Request) {

@@ -107,6 +107,16 @@ max_port = 40000
 usable_subnet = "10.254.0.0/16"
 new_subnet_prefix = 29
 
+[wireguard]
+# Public key of the WireGuard interface of the VPN service
+public_key = "qjYzM9d9hoaw1L5sDk7DjjdNcfX0UVrkoF7Vuztzajw="
+# Public endpoint (host:port) the peers connect to
+endpoint = "130.136.201.124:51820"
+# Subnet of the VPN. The address of each new peer is taken from it. The last
+# usable address is reserved for the VPN service. Changing it does not move
+# existing peers.
+vpn_subnet = "10.253.0.0/24"
+
 [limits]
 # Maximum number of groups a user can own
 max_groups_per_user = 20

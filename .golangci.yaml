@@ -180,6 +180,10 @@ linters:
           disabled: true
         - name: add-constant
           disabled: true
+        # A sequence of checks keeps the same form for the last one, instead of
+        # returning its error directly.
+        - name: if-return
+          disabled: true
         - name: enforce-switch-style
           arguments:
             # Allow switch statements without a default case.
@@ -210,7 +214,7 @@ linters:
       enforce-patterns:
         - '^samuelemusiani/sasso/.*$'
       ignore-patterns:
-        - '^samuelemusiani/sasso/(server|vpn)/db\..*$'
+        - '^samuelemusiani/sasso/server/db\..*$'
       # An empty literal is a deliberate zero value
       allow-empty: true
 

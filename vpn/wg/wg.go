@@ -1,186 +1,45 @@
+// Package wg reads and changes the peers of a WireGuard interface with the wg
+// command.
 package wg
 
 import (
 	"bytes"
-	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"os/exec"
-	"regexp"
 	"slices"
-	"strconv"
 	"strings"
-
-	"samuelemusiani/sasso/vpn/config"
 )
 
-var (
-	c      *config.Wireguard
+// Interface is a WireGuard interface that already exists on the host
+type Interface struct {
+	name   string
 	logger *slog.Logger
-)
-
-func Init(l *slog.Logger, conf *config.Wireguard) error {
-	// As executeCommand requires logger, set it first
-	logger = l
-
-	// Check permission for wg command and its existence
-	_, stderr, err := executeCommand("--version")
-	if err != nil {
-		return fmt.Errorf("wg command not found or not executable: %w, stderr: %s", err, stderr)
-	}
-
-	err = checkConfig(conf)
-	if err != nil {
-		return err
-	}
-
-	c = conf
-
-	return nil
 }
 
-func checkConfig(c *config.Wireguard) error {
-	if c.PublicKey == "" {
-		return errors.New("wireguard public key is empty")
+func New(logger *slog.Logger, name string) (*Interface, error) {
+	if name == "" {
+		return nil, errors.New("wireguard interface name is empty")
 	}
 
-	if c.Endpoint == "" {
-		return errors.New("wireguard endpoint is empty")
-	}
+	i := &Interface{name: name, logger: logger}
 
-	if c.VPNSubnet == "" {
-		return errors.New("wireguard vpn subnet is empty")
-	}
-
-	if c.VMsSubnet == "" {
-		return errors.New("wireguard vms subnet is empty")
-	}
-
-	if c.Interface == "" {
-		return errors.New("wireguard interface name is empty")
-	}
-
-	// Public key is base64 encoded, check it
-	_, err := base64.StdEncoding.DecodeString(c.PublicKey)
+	_, stderr, err := i.execute("--version")
 	if err != nil {
-		return fmt.Errorf("wireguard public key is not valid base64: %w", err)
+		return nil, fmt.Errorf("wg command not found or not executable: %w, stderr: %s", err, stderr)
 	}
 
-	// Endpoint could be an IP or a domain name
-	rDomain := regexp.MustCompile(`^([a-z0-9]+(-[a-z0-9]+)*\.)+[a-z]{2,}$`) // regex for domain name
-
-	// As endpoint could be in format domain:port, split by ':' and check only the domain part
-	colonIndex := strings.LastIndex(c.Endpoint, ":")
-	if colonIndex == -1 {
-		return fmt.Errorf("wireguard endpoint (%s) must include port", c.Endpoint)
-	}
-
-	domainPart := c.Endpoint[:colonIndex]
-	portPart := c.Endpoint[colonIndex+1:]
-	// Check port is valid
-	_, err = strconv.ParseUint(portPart, 10, 16)
+	_, stderr, err = i.execute("show", name)
 	if err != nil {
-		return fmt.Errorf("wireguard endpoint (%s) has invalid port: %w", c.Endpoint, err)
+		return nil, fmt.Errorf("wireguard interface %s does not exist: %w, stderr: %s", name, err, stderr)
 	}
 
-	if domainPart == "" {
-		return fmt.Errorf("wireguard endpoint (%s) has empty domain or IP part", c.Endpoint)
-	}
-
-	if !rDomain.MatchString(domainPart) {
-		// Could be an IP, check it
-		shouldBeV6 := false
-
-		if domainPart[0] == '[' && domainPart[len(domainPart)-1] == ']' {
-			// IPv6 in brackets, remove them
-			domainPart = domainPart[1 : len(domainPart)-1]
-			shouldBeV6 = true
-		}
-
-		ip := net.ParseIP(domainPart)
-
-		if ip == nil {
-			return fmt.Errorf("wireguard endpoint (%s) is not a valid IP or domain name", domainPart)
-		}
-
-		if ip.To16() == nil && shouldBeV6 {
-			return fmt.Errorf("wireguard endpoint (%s) is not a valid IPv6 address", domainPart)
-		}
-	}
-	// Is a domain name, ok
-
-	// Check VPNSubnet and VMsSubnet are valid CIDRs
-	for _, cidr := range []string{c.VPNSubnet, c.VMsSubnet} {
-		if _, _, err := net.ParseCIDR(cidr); err != nil {
-			return fmt.Errorf("wireguard subnet %s is not a valid CIDR: %w", cidr, err)
-		}
-	}
-
-	// Check interface exists
-	_, stderr, err := executeCommand("show", c.Interface)
-	if err != nil {
-		return fmt.Errorf("wireguard interface %s does not exist: %w, stderr: %s", c.Interface, err, stderr)
-	}
-
-	return nil
+	return i, nil
 }
 
-type Peer struct {
-	IP              string
-	PeerPrivateKey  string
-	ServerPublicKey string
-	Endpoint        string
-	AllowedIPs      []string
-}
-
-func (p Peer) Equal(other Peer) bool {
-	if p.IP != other.IP ||
-		p.PeerPrivateKey != other.PeerPrivateKey ||
-		p.ServerPublicKey != other.ServerPublicKey ||
-		p.Endpoint != other.Endpoint {
-		return false
-	}
-
-	if len(p.AllowedIPs) != len(other.AllowedIPs) {
-		return false
-	}
-
-	for i := range p.AllowedIPs {
-		if !slices.Contains(other.AllowedIPs, p.AllowedIPs[i]) {
-			return false
-		}
-	}
-
-	return true
-}
-
-// NewPeer creates a new Wireguard peer with a new key pair and the given IP
-// address. This function does not add the peer to the Wireguard interface, it
-// only creates the struct with the necessary information
-func NewPeer(address string) (*Peer, error) {
-	privateKey, publicKey, err := genKeys()
-	if err != nil {
-		logger.Error("Error generating keys", "err", err)
-
-		return nil, err
-	}
-
-	logger.Info("Generated keys", "privateKey", privateKey, "publicKey", publicKey)
-
-	return &Peer{
-		IP:              address,
-		PeerPrivateKey:  privateKey,
-		ServerPublicKey: c.PublicKey,
-		Endpoint:        c.Endpoint,
-		AllowedIPs:      AllowedIPs(),
-	}, nil
-}
-
-func executeCommand(args ...string) (stdout string, stderr string, err error) {
-	logger.Debug("Executing wg command", "args", args)
+func (i *Interface) execute(args ...string) (stdout string, stderr string, err error) {
+	i.logger.Debug("Executing wg command", "args", args)
 
 	var (
 		stdoutBuff bytes.Buffer
@@ -195,206 +54,59 @@ func executeCommand(args ...string) (stdout string, stderr string, err error) {
 	return stdoutBuff.String(), stderrBuff.String(), err
 }
 
-func executeCommandWithStdin(stdin io.Reader, command string, args ...string) (stdout string, stderr string, err error) {
-	logger.Debug("Executing command with stdin", "command", command, "args", args)
-
-	var (
-		stdoutBuff bytes.Buffer
-		stderrBuff bytes.Buffer
-	)
-
-	cmd := exec.Command(command, args...)
-	cmd.Stdout = &stdoutBuff
-	cmd.Stderr = &stderrBuff
-	cmd.Stdin = stdin
-	err = cmd.Run()
-
-	return stdoutBuff.String(), stderrBuff.String(), err
-}
-
-func CreatePeer(i *Peer) error {
-	publicWireguard, err := ComputePublicKey(i.PeerPrivateKey)
+// Peers returns the allowed IPs of each peer of the interface, sorted, by
+// public key
+func (i *Interface) Peers() (map[string][]string, error) {
+	stdout, stderr, err := i.execute("show", i.name, "dump")
 	if err != nil {
-		return fmt.Errorf("error computing public key for peer: %w", err)
+		return nil, fmt.Errorf("failed to dump peers: %w, stderr: %s", err, stderr)
 	}
 
-	stdout, stderr, err := executeCommand("set", c.Interface, "peer", publicWireguard, "allowed-ips", i.IP)
-	if err != nil {
-		logger.Error("Error creating WireGuard peer", "err", err, "stdout", stdout, "stderr", stderr)
+	// The first line is the interface, every other line is a peer: public
+	// key, preshared key, endpoint, allowed IPs, latest handshake, received
+	// bytes, sent bytes and persistent keepalive, separated by tabs
+	peers := make(map[string][]string)
 
-		return err
-	}
-
-	logger.Info("WireGuard peer created", "stdout", stdout, "stderr", stderr)
-
-	return nil
-}
-
-func DeletePeerByPublicKey(publicKey string) error {
-	stdout, stderr, err := executeCommand("set", c.Interface, "peer", publicKey, "remove")
-	if err != nil {
-		logger.Error("Error deleting WireGuard peer", "err", err, "stdout", stdout, "stderr", stderr)
-
-		return err
-	}
-
-	logger.Info("WireGuard peer deleted", "stdout", stdout, "stderr", stderr)
-
-	return nil
-}
-
-func DeletePeerByPrivateKey(privateKey string) error {
-	publicKey, err := ComputePublicKey(privateKey)
-	if err != nil {
-		return fmt.Errorf("error computing public key for private key: %w", err)
-	}
-
-	return DeletePeerByPublicKey(publicKey)
-}
-
-func UpdatePeer(i *Peer) error {
-	err := DeletePeerByPrivateKey(i.PeerPrivateKey)
-	if err != nil {
-		return err
-	}
-
-	err = CreatePeer(i)
-	if err != nil {
-		return err
-	}
-
-	return nil
-}
-
-func genKeys() (private string, public string, err error) {
-	privateKey, stderr, err := executeCommand("genkey")
-	if err != nil {
-		logger.Error("Error generating private key", "err", err, "stderr", stderr)
-
-		return "", "", err
-	}
-
-	publicKey, stderr, err := executeCommandWithStdin(strings.NewReader(privateKey), "wg", "pubkey")
-	if err != nil {
-		logger.Error("Error generating public key", "err", err, "stderr", stderr)
-
-		return "", "", err
-	}
-
-	return strings.TrimSuffix(privateKey, "\n"), strings.TrimSuffix(publicKey, "\n"), nil
-}
-
-func ComputePublicKey(privateKey string) (string, error) {
-	publicKey, stderr, err := executeCommandWithStdin(strings.NewReader(privateKey), "wg", "pubkey")
-	if err != nil {
-		return "", fmt.Errorf("error computing public key: %w, stderr: %s", err, stderr)
-	}
-
-	return strings.TrimSuffix(publicKey, "\n"), nil
-}
-
-type ParsedPeer struct {
-	PublicKey    string
-	PreSharedKey string
-	Endpoint     string
-	AllowedIPs   []string
-}
-
-func ParsePeers() (map[string]ParsedPeer, error) {
-	stdout, stderr, err := executeCommand("show", c.Interface, "dump")
-	if err != nil {
-		logger.Error("Error dumping peers", "err", err, "stderr", stderr)
-
-		return nil, err
-	}
-
-	peers := make(map[string]ParsedPeer)
-
-	lines := strings.Split(stdout, "\n")
-	for i, l := range lines {
-		if i == 0 {
-			continue // fist is the interface
-		}
-
+	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+	for _, l := range lines[1:] {
 		l = strings.TrimSpace(l)
+		if l == "" {
+			continue
+		}
+
 		fields := strings.Split(l, "\t")
-
-		if len(fields) == 1 {
-			continue // skip empty lines
-		}
-
 		if len(fields) < 4 {
-			// not enough fields, error
-			return nil, errors.New("not enough fields in wg show dump output")
+			return nil, fmt.Errorf("peer line of wg dump has %d fields, want at least 4", len(fields))
 		}
 
-		publicKey := fields[0]
-		preSharedKey := fields[1]
-		allowedIps := fields[3]
-
-		allowedIPs := strings.Split(allowedIps, ",")
-		slices.Sort(allowedIPs)
-
-		peers[publicKey] = ParsedPeer{
-			PublicKey:    publicKey,
-			PreSharedKey: preSharedKey,
-			Endpoint:     fields[2],
-			AllowedIPs:   allowedIPs,
+		allowedIPs := []string{}
+		if fields[3] != "(none)" {
+			allowedIPs = strings.Split(fields[3], ",")
+			slices.Sort(allowedIPs)
 		}
+
+		peers[fields[0]] = allowedIPs
 	}
 
 	return peers, nil
 }
 
-func CompareParsedPeerWithPeer(p ParsedPeer, i Peer) (bool, error) {
-	if i.IP != p.AllowedIPs[0] {
-		return false, nil
-	}
-
-	peerPublicKey, err := ComputePublicKey(i.PeerPrivateKey)
+// SetPeer adds the peer to the interface, or replaces its allowed IPs if it
+// is already there
+func (i *Interface) SetPeer(publicKey, ip string) error {
+	_, stderr, err := i.execute("set", i.name, "peer", publicKey, "allowed-ips", ip)
 	if err != nil {
-		return false, fmt.Errorf("error computing public key for internal peer: %w", err)
+		return fmt.Errorf("failed to set peer %s: %w, stderr: %s", publicKey, err, stderr)
 	}
 
-	if peerPublicKey != p.PublicKey {
-		return false, nil
-	}
-
-	if c.PublicKey != i.ServerPublicKey {
-		return false, nil
-	}
-
-	if c.Endpoint != i.Endpoint {
-		return false, nil
-	}
-
-	allowedIPs := AllowedIPs()
-
-	if len(allowedIPs) != len(i.AllowedIPs) {
-		return false, nil
-	}
-
-	for _, allowedIP := range i.AllowedIPs {
-		if !slices.Contains(allowedIPs, allowedIP) {
-			return false, nil
-		}
-	}
-
-	return true, nil
+	return nil
 }
 
-func ServerPublicKey() string {
-	return c.PublicKey
-}
+func (i *Interface) RemovePeer(publicKey string) error {
+	_, stderr, err := i.execute("set", i.name, "peer", publicKey, "remove")
+	if err != nil {
+		return fmt.Errorf("failed to remove peer %s: %w, stderr: %s", publicKey, err, stderr)
+	}
 
-func Endpoint() string {
-	return c.Endpoint
-}
-
-func VPNSubnet() string {
-	return c.VPNSubnet
-}
-
-func AllowedIPs() []string {
-	return []string{c.VMsSubnet, c.VPNSubnet}
+	return nil
 }

@@ -11,7 +11,6 @@ import (
 
 	"samuelemusiani/sasso/pkg/cli"
 	"samuelemusiani/sasso/vpn/config"
-	"samuelemusiani/sasso/vpn/db"
 	"samuelemusiani/sasso/vpn/fw"
 	"samuelemusiani/sasso/vpn/wg"
 )
@@ -87,7 +86,7 @@ func main() {
 
 	wireguardLogger := slog.With("module", "wireguard")
 
-	err = wg.Init(wireguardLogger, &c.Wireguard)
+	wgInterface, err := wg.New(wireguardLogger, c.Wireguard.Interface)
 	if err != nil {
 		slog.Error("Error initializing Wireguard", "error", err)
 		os.Exit(1)
@@ -103,16 +102,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	slog.Debug("Initializing database")
-
-	dbLogger := slog.With("module", "db")
-	if err = db.Init(dbLogger, &c.Database); err != nil {
-		slog.Error("Error initializing database", "error", err)
-		os.Exit(1)
-	}
-
-	slog.Debug("Initializing utilities")
-
 	if err = checkConfig(c.Server); err != nil {
 		slog.Error("Configuration error", "error", err)
 		os.Exit(1)
@@ -125,7 +114,7 @@ func main() {
 
 	var waitGroup sync.WaitGroup
 	waitGroup.Go(func() {
-		worker(ctx, workerLogger, firewall, c.Server)
+		worker(ctx, workerLogger, wgInterface, firewall, c.Server)
 	})
 
 	<-ctx.Done()

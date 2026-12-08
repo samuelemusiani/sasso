@@ -13,15 +13,14 @@ type Net struct {
 	UserIDs []uint `json:"user_ids"` // IDs of users who have access to this network
 }
 
+// WireguardPeer is what the VPN service needs to configure a peer. The
+// private key of the peer never leaves the server.
 type WireguardPeer struct {
 	ID     uint `json:"id"`
 	UserID uint `json:"user_id"`
 
-	IP              string   `json:"ip"`
-	PeerPrivateKey  string   `json:"peer_private_key"`
-	ServerPublicKey string   `json:"server_public_key"`
-	Endpoint        string   `json:"endpoint"`
-	AllowedIPs      []string `json:"allowed_ips"`
+	IP        string `json:"ip"`         // Address of the peer, with the /32 prefix length
+	PublicKey string `json:"public_key"` // Base64 encoded public key of the peer
 }
 
 type PortForward struct {

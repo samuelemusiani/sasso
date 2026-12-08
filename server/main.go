@@ -196,6 +196,8 @@ func main() { //nolint:maintidx
 		PrivateServer:  c.PrivateServer,
 		PortForwards:   c.PortForwards,
 		Limits:         c.Limits,
+		Network:        c.Network,
+		Wireguard:      c.Wireguard,
 	})
 	if err != nil {
 		slog.Error("Failed to initialize API server", "error", err)

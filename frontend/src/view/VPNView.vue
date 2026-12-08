@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { api } from '@/lib/api'
 import type { VPNConfig } from '@/types'
-import { onMounted, ref, watch, onBeforeUnmount } from 'vue'
+import { onMounted, ref } from 'vue'
 import VPNConfigComponent from '@/components/VPNConfig.vue'
 import { useToastService } from '@/composables/useToast'
 import { useLoadingStore } from '@/stores/loading'
@@ -58,47 +58,15 @@ function fetchVPNConfigWithoutLoading() {
     })
 }
 
-let intervalId: number | null = null
-const pendingConfigs = ref(0)
-
-watch(pendingConfigs, (newValue, oldValue) => {
-  if (newValue < oldValue) {
-    fetchVPNConfigWithoutLoading()
-  }
-
-  if (newValue === 0 && intervalId) {
-    console.log('No more pending configs, clearing interval')
-    clearInterval(intervalId)
-    intervalId = null
-  }
-})
-
-function fetchCountPendingConfigs() {
-  api
-    .get('/vpn/wireguard?pending=true')
-    .then((res) => {
-      pendingConfigs.value = res.data.pending
-      if (pendingConfigs.value > 0 && !intervalId) {
-        intervalId = setInterval(() => {
-          fetchCountPendingConfigs()
-        }, 1000)
-      }
-    })
-    .catch((err) => {
-      console.error('Failed to fetch pending VPN configs:', err)
-      toastError('Failed to fetch pending VPN configurations: ' + err.response)
-    })
-}
-
 function newVPNConfig() {
   loading.start('vpnConfig', null, 'create')
+  errorMessage.value = ''
   api
     .post('/vpn/wireguard')
-    .then(() => {
-      pendingConfigs.value += 1
-      intervalId = setInterval(() => {
-        fetchCountPendingConfigs()
-      }, 1000)
+    .then((res) => {
+      const config = res.data as VPNConfig
+      config.vpn_config = atob(config.vpn_config)
+      vpnConfig.value.push(config)
     })
     .catch((err) => {
       console.error('Failed to create new VPN config:', err)
@@ -126,13 +94,6 @@ function deleteVPN(id: number) {
 
 onMounted(() => {
   fetchVPNConfig()
-  fetchCountPendingConfigs()
-})
-
-onBeforeUnmount(() => {
-  if (intervalId) {
-    clearInterval(intervalId)
-  }
 })
 </script>
 
@@ -153,9 +114,6 @@ onBeforeUnmount(() => {
     <div v-else>
       <div v-for="config in vpnConfig" :key="config.id" class="my-4">
         <VPNConfigComponent :vpnConfig="config" @delete="deleteVPN(config.id)" />
-      </div>
-      <div v-for="n in pendingConfigs" :key="'pending-' + n" class="my-4">
-        <VPNConfigComponent :skeleton="true" :vpnConfig="{} as VPNConfig" />
       </div>
       <div class="flex flex-col items-center gap-4">
         <button

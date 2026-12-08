@@ -16,6 +16,7 @@ type Config struct {
 	PortForwards  PortForwards  `toml:"port_forwards"`
 	Limits        Limits        `toml:"limits"`
 	Network       Network       `toml:"network"`
+	Wireguard     Wireguard     `toml:"wireguard"`
 }
 
 type Server struct {
@@ -103,6 +104,14 @@ type PortForwards struct {
 type Network struct {
 	UsableSubnet    string `toml:"usable_subnet"`
 	NewSubnetPrefix int    `toml:"new_subnet_prefix"`
+}
+
+// Wireguard describes the WireGuard server of the VPN service. It is used to
+// allocate the address of new peers and to build their configuration file.
+type Wireguard struct {
+	PublicKey string `toml:"public_key"`
+	Endpoint  string `toml:"endpoint"`
+	VPNSubnet string `toml:"vpn_subnet"`
 }
 
 type Limits struct {
