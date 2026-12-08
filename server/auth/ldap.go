@@ -47,18 +47,22 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 	}
 
 	// LoginFilter is in the form (&(objectClass=person)(uid={{username}}))
-	lgQueryFilter := strings.ReplaceAll(a.LoginFilter, "{{username}}", username)
+	lgQueryFilter := strings.ReplaceAll(a.LoginFilter, "{{username}}", ldap.EscapeFilter(username))
 
 	logger.Debug("LDAP login filter", "filter", lgQueryFilter)
 
 	searchRequest := ldap.NewSearchRequest(
 		a.UserBaseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false,
 		lgQueryFilter, []string{"dn", a.MailAttribute, "memberOf"},
 		nil,
 	)
 
 	sr, err := l.Search(searchRequest)
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
+		return nil, ErrTooManyUsers
+	}
+
 	if err != nil {
 		logger.Error("Failed to search for user in LDAP", "baseDN", a.UserBaseDN, "username", username, "error", err)
 

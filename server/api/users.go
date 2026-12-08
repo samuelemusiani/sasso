@@ -55,12 +55,8 @@ func login(w http.ResponseWriter, r *http.Request) {
 	user, err := auth.Authenticate(loginReq.Username, loginReq.Password, loginReq.Realm)
 	if err != nil {
 		switch {
-		case errors.Is(err, auth.ErrUserNotFound):
-			http.Error(w, "User not found", http.StatusUnauthorized)
-
-			return
-		case errors.Is(err, auth.ErrPasswordMismatch):
-			http.Error(w, "Password mismatch", http.StatusUnauthorized)
+		case errors.Is(err, auth.ErrUserNotFound), errors.Is(err, auth.ErrPasswordMismatch):
+			http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 
 			return
 		default:
