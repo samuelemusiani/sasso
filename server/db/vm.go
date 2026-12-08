@@ -531,6 +531,9 @@ type VMExpirationNotification struct {
 	ID         uint64 `gorm:"primaryKey"`
 	VMID       uint64 `gorm:"not null;index"`
 	DaysBefore uint   `gorm:"not null"`
+	// LifeTime is the VM lifetime this notification was written for. After a
+	// renewal the old rows no longer match and are ignored.
+	LifeTime time.Time
 }
 
 func initVMExpirationNotifications() error {
@@ -542,10 +545,11 @@ func initVMExpirationNotifications() error {
 	return nil
 }
 
-func NewVMExpirationNotification(vmID uint64, daysBefore uint) (*VMExpirationNotification, error) {
+func NewVMExpirationNotification(vmID uint64, daysBefore uint, lifeTime time.Time) (*VMExpirationNotification, error) {
 	notification := &VMExpirationNotification{
 		VMID:       vmID,
 		DaysBefore: daysBefore,
+		LifeTime:   lifeTime,
 	}
 
 	result := db.Create(notification)
@@ -556,16 +560,14 @@ func NewVMExpirationNotification(vmID uint64, daysBefore uint) (*VMExpirationNot
 	return notification, nil
 }
 
-func GetVMExpirationNotificationsByVMID(vmID uint64) ([]VMExpirationNotification, error) {
+// GetVMExpirationNotifications returns the notifications of the VM written for
+// the given lifetime.
+func GetVMExpirationNotifications(vmID uint64, lifeTime time.Time) ([]VMExpirationNotification, error) {
 	var notifications []VMExpirationNotification
 
-	result := db.Model(&VMExpirationNotification{VMID: vmID}).Find(&notifications)
+	result := db.Where("vm_id = ? AND life_time = ?", vmID, lifeTime).Find(&notifications)
 	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
-
-		return nil, fmt.Errorf("failed to get VM expiration notifications by VM ID: %w", result.Error)
+		return nil, fmt.Errorf("failed to get VM expiration notifications: %w", result.Error)
 	}
 
 	return notifications, nil

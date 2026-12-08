@@ -2468,7 +2468,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 	}
 
 	for _, v := range vms {
-		notifications, err := db.GetVMExpirationNotificationsByVMID(v.ID)
+		notifications, err := db.GetVMExpirationNotifications(v.ID, v.LifeTime)
 		if err != nil {
 			logger.Error("failed to get VM expiration notifications for VM", "vmid", v.ID, "error", err)
 
@@ -2507,7 +2507,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				}
 
 				// We use the 0 days_before to indicate that the VM has expired
-				_, err = db.NewVMExpirationNotification(v.ID, 0)
+				_, err = db.NewVMExpirationNotification(v.ID, 0, v.LifeTime)
 				if err != nil {
 					logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", 0, "error", err)
 				}
@@ -2516,7 +2516,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			}
 
 			lastTimeFailed, exists := vmFailedChangeStatus[v.ID]
-			if exists && lastTimeFailed.After(time.Now().Add(-30*time.Hour)) {
+			if exists && lastTimeFailed.After(time.Now().Add(-time.Hour)) {
 				// We failed to stop the VM less than an hour ago, we skip it
 				continue
 			}
@@ -2544,7 +2544,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			}
 
 			// We use the 0 days_before to indicate that the VM has expired
-			_, err = db.NewVMExpirationNotification(v.ID, 0)
+			_, err = db.NewVMExpirationNotification(v.ID, 0, v.LifeTime)
 			if err != nil {
 				logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", 0, "error", err)
 			}
@@ -2568,7 +2568,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 						continue
 					}
 
-					_, err = db.NewVMExpirationNotification(v.ID, uint(i))
+					_, err = db.NewVMExpirationNotification(v.ID, uint(i), v.LifeTime)
 					if err != nil {
 						logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", i, "error", err)
 					}

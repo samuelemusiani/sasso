@@ -518,9 +518,15 @@ func changeVMStatusBypass(parentCtx context.Context, vmID uint64, action string)
 
 			return nil
 		}
-	case "stop", "restart":
+	case "stop":
+		if !slices.Contains([]string{string(VMStatusRunning), string(VMStatusPaused)}, vm.Status) {
+			logger.Warn("VM is not in 'running' or 'paused' state, cannot stop", "vmID", vmID, "status", vm.Status)
+
+			return nil
+		}
+	case "restart":
 		if vm.Status != string(VMStatusRunning) {
-			logger.Warn("VM is not in 'running' state, cannot stop or restart", "vmID", vmID, "status", vm.Status)
+			logger.Warn("VM is not in 'running' state, cannot restart", "vmID", vmID, "status", vm.Status)
 
 			return nil
 		}
@@ -576,9 +582,15 @@ func changeVMStatusBypass(parentCtx context.Context, vmID uint64, action string)
 
 			return ErrInvalidVMState
 		}
-	case "stop", "restart":
+	case "stop":
+		if !slices.Contains([]string{"running", "paused"}, vmr.Status) {
+			logger.Warn("VM is not in 'running' or 'paused' state in Proxmox, cannot stop", "vmID", vmID, "node", nodeName, "status", vmr.Status)
+
+			return ErrInvalidVMState
+		}
+	case "restart":
 		if vmr.Status != "running" {
-			logger.Warn("VM is not in 'running' state in Proxmox, cannot stop or restart", "vmID", vmID, "node", nodeName, "status", vmr.Status)
+			logger.Warn("VM is not in 'running' state in Proxmox, cannot restart", "vmID", vmID, "node", nodeName, "status", vmr.Status)
 
 			return ErrInvalidVMState
 		}
