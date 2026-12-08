@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/netip"
 	"net/url"
 	"slices"
 	"time"
@@ -203,11 +204,24 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 // applyPortForwardsToFirewall applies the port forwards passed to the firewall.
 // It takes the current status of the firewall and deletes the port forwards
 // that are not present in the port forwards slice and creates new port forwards.
+// A rule that cannot be removed, added or verified does not stop the others:
+// the errors are returned joined at the end.
 func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, wantedRules []internal.PortForward) error {
 	currentRules, err := firewall.PortForwardRules()
 	if err != nil {
 		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
 	}
+
+	wantedRules = slices.DeleteFunc(slices.Clone(wantedRules), func(pf internal.PortForward) bool {
+		ip, err := netip.ParseAddr(pf.DestIP)
+		if err != nil || !ip.Is4() {
+			logger.Error("port forward from main server has an invalid destination IP, skipping it", "id", pf.ID, "dest_ip", pf.DestIP)
+
+			return true
+		}
+
+		return false
+	})
 
 	formatRule := func(r fw.Rule) string {
 		return fmt.Sprintf("%d-%s-%d", r.OutPort, r.DestIP, r.DestPort)
@@ -227,6 +241,8 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		})] = pf
 	}
 
+	var errs []error
+
 	// Delete port forwards not present in pfs slice
 	for _, r := range currentRules {
 		if _, ok := wantedRulesMap[formatRule(r)]; ok {
@@ -235,7 +251,8 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		err = firewall.RemovePortForwardRule(r)
 		if err != nil {
-			return fmt.Errorf("failed to remove port forward rule from firewall: %w", err)
+			logger.Error("failed to remove port forward rule from firewall", "rule", r, "error", err)
+			errs = append(errs, fmt.Errorf("failed to remove port forward rule from firewall: %w", err))
 		}
 	}
 
@@ -253,7 +270,8 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		err = firewall.AddPortForwardRule(r)
 		if err != nil {
-			return fmt.Errorf("failed to add port forward rule to firewall: %w", err)
+			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
+			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
 		}
 	}
 
@@ -272,7 +290,10 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		ok, err := firewall.VerifyPortForwardRule(currentRule)
 		if err != nil {
-			return fmt.Errorf("failed to verify port forward rule on firewall: %w", err)
+			logger.Error("failed to verify port forward rule on firewall", "rule", r, "error", err)
+			errs = append(errs, fmt.Errorf("failed to verify port forward rule on firewall: %w", err))
+
+			continue
 		}
 
 		if ok {
@@ -283,14 +304,18 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		err = firewall.RemovePortForwardRule(currentRule)
 		if err != nil {
-			return fmt.Errorf("failed to remove port forward rule from firewall: %w", err)
+			logger.Error("failed to remove port forward rule from firewall", "rule", currentRule, "error", err)
+			errs = append(errs, fmt.Errorf("failed to remove port forward rule from firewall: %w", err))
+
+			continue
 		}
 
 		err = firewall.AddPortForwardRule(r)
 		if err != nil {
-			return fmt.Errorf("failed to add port forward rule to firewall: %w", err)
+			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
+			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"log/slog"
 	"net/http"
+	"net/netip"
 	"strconv"
 	"sync"
 
@@ -115,18 +116,16 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	addr := ipaddr.NewIPAddressString(req.DestIP)
-	if !addr.IsValid() {
-		http.Error(w, "DestIP is not a valid IP address", http.StatusBadRequest)
+	// Only the plain dotted decimal form of one IPv4 address
+	parsedIP, err := netip.ParseAddr(req.DestIP)
+	if err != nil || !parsedIP.Is4() {
+		http.Error(w, "DestIP must be a single IPv4 address in dotted decimal form", http.StatusBadRequest)
 
 		return
 	}
 
-	if addr.IsPrefixed() {
-		http.Error(w, "DestIP must be a single IP address, not a subnet", http.StatusBadRequest)
-
-		return
-	}
+	destIPStr := parsedIP.String()
+	addr := ipaddr.NewIPAddressString(destIPStr)
 
 	// There is a time of check/time of use problem here. There is the
 	// small possiblity that after checking that the DestIP is in one of the user's
@@ -151,9 +150,7 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 	// Check personal subnets first
 	for _, s := range subnets {
 		subnet := ipaddr.NewIPAddressString(s)
-
-		ip := ipaddr.NewIPAddressString(req.DestIP)
-		if subnet.Contains(ip) && !ip.GetAddress().Equal(subnet.GetAddress().GetLower()) {
+		if subnet.Contains(addr) && !addr.GetAddress().Equal(subnet.GetAddress().GetLower()) {
 			foundPersonal = true
 			foundSubnet = s
 		}
@@ -169,9 +166,7 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 		// Then check group subnets
 		for _, s := range gsubnets {
 			subnet := ipaddr.NewIPAddressString(s)
-
-			ip := ipaddr.NewIPAddressString(req.DestIP)
-			if subnet.Contains(ip) && !ip.GetAddress().Equal(subnet.GetAddress().GetLower()) {
+			if subnet.Contains(addr) && !addr.GetAddress().Equal(subnet.GetAddress().GetLower()) {
 				foundGroup = true
 				foundSubnet = s
 			}
@@ -214,9 +209,9 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 
 	var pf *db.PortForward
 	if net.OwnerType == "Group" {
-		pf, err = db.AddPortForwardForGroup(randPort, req.DestPort, req.DestIP, foundSubnet, net.OwnerID)
+		pf, err = db.AddPortForwardForGroup(randPort, req.DestPort, destIPStr, foundSubnet, net.OwnerID)
 	} else {
-		pf, err = db.AddPortForwardForUser(randPort, req.DestPort, req.DestIP, foundSubnet, userID)
+		pf, err = db.AddPortForwardForUser(randPort, req.DestPort, destIPStr, foundSubnet, userID)
 	}
 
 	if err != nil {
