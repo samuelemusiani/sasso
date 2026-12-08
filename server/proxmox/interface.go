@@ -24,6 +24,7 @@ var (
 	ErrInterfaceNotFound      = errors.New("interface not found")
 	ErrInvalidInterfaceConfig = errors.New("invalid interface configuration")
 	ErrMaxNumberOfInterfaces  = errors.New("maximum number of interfaces reached for this VM")
+	ErrInvalidInterfaceState  = errors.New("interface is not in a valid state for this operation")
 
 	InterfaceNumberMutex = sync.Mutex{}
 
@@ -148,6 +149,25 @@ func UpdateInterface(iface *Interface) error {
 		logger.Error("Failed to get interface by ID", "interfaceID", iface.ID, "error", err)
 
 		return err
+	}
+
+	vm, err := db.GetVMByID(uint64(dbIface.VMID))
+	if err != nil {
+		logger.Error("Failed to get VM by ID", "VMID", dbIface.VMID, "error", err)
+
+		return err
+	}
+
+	if !slices.Contains(goodVMStatesForInterfacesManipulation, VMStatus(vm.Status)) {
+		logger.Error("VM is not in a valid state to update an interface", "VMID", dbIface.VMID, "status", vm.Status)
+
+		return ErrInvalidVMState
+	}
+
+	if InterfaceStatus(dbIface.Status) != InterfaceStatusReady {
+		logger.Error("Interface is not in a valid state to be updated", "interfaceID", iface.ID, "status", dbIface.Status)
+
+		return ErrInvalidInterfaceState
 	}
 
 	dbIface.VNetID = iface.VNetID

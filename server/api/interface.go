@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -81,20 +82,20 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 
 	userID := mustGetUserIDFromContext(r)
 
-	n, err := db.GetNetByID(req.VNetID)
+	targetNet, err := db.GetNetByID(req.VNetID)
 	if err != nil {
 		http.Error(w, "vnet not found", http.StatusBadRequest)
 
 		return
 	}
 
-	switch n.OwnerType {
+	switch targetNet.OwnerType {
 	case "User":
-		if n.OwnerID != userID {
+		if targetNet.OwnerID != userID {
 			http.Error(w, "vnet does not belong to the user", http.StatusForbidden)
 
 			return
-		} else if vm.OwnerType == "Group" || vm.OwnerID != n.OwnerID {
+		} else if vm.OwnerType == "Group" || vm.OwnerID != targetNet.OwnerID {
 			http.Error(w, "VM does not belong to the same user as the vnet", http.StatusForbidden)
 
 			return
@@ -102,7 +103,7 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 	case "Group":
 		// TODO: check we could use role := mustGetUserRoleInGroupFromContext(r)?
 		// TODO: Check if this is in other parts of the code
-		role, err := db.GetUserRoleInGroup(userID, n.OwnerID)
+		role, err := db.GetUserRoleInGroup(userID, targetNet.OwnerID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				http.Error(w, "group not found or user not in group", http.StatusBadRequest)
@@ -123,7 +124,7 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 
 		// This check ensures that interfaces can only be added to VMs that belong
 		// to the same group as the vnet.
-		if vm.OwnerType != "Group" || vm.OwnerID != n.OwnerID {
+		if vm.OwnerType != "Group" || vm.OwnerID != targetNet.OwnerID {
 			http.Error(w, "VM does not belong to the same group as the vnet", http.StatusForbidden)
 
 			return
@@ -131,7 +132,7 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// Only used for the checks, the interface is created below
-	tmpFace := proxmox.Interface{
+	candidate := proxmox.Interface{
 		ID:      0,
 		LocalID: 0, // Internal use only
 		VNetID:  req.VNetID,
@@ -141,31 +142,29 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 		Status:  "",
 	}
 
-	if tmpFace.Gateway != "" {
+	if candidate.Gateway != "" {
 		// We need to check if there is already another interface with a gateway
 		// on the same VM.
-		mutex := getVMMutex(uint(vm.ID))
+		vmMutex := getVMMutex(uint(vm.ID))
 
-		mutex.Lock()
-		defer mutex.Unlock()
+		vmMutex.Lock()
+		defer vmMutex.Unlock()
 
-		interfaces, err := db.GetInterfacesByVMID(vm.ID)
+		vmIfaces, err := db.GetInterfacesByVMID(vm.ID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
 
 			return
 		}
 
-		for _, iface := range interfaces {
-			if iface.Gateway != "" {
-				http.Error(w, "only one interface with gateway allowed per VM", http.StatusBadRequest)
+		if slices.ContainsFunc(vmIfaces, func(other db.Interface) bool { return other.Gateway != "" }) {
+			http.Error(w, "only one interface with gateway allowed per VM", http.StatusBadRequest)
 
-				return
-			}
+			return
 		}
 	}
 
-	if err := proxmox.InterfacesChecks(n, &tmpFace); err != nil {
+	if err := proxmox.InterfacesChecks(targetNet, &candidate); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 
 		return
@@ -213,7 +212,7 @@ func updateInterface(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	iface := mustGetInterfaceFromContext(r)
+	currentIface := mustGetInterfaceFromContext(r)
 
 	var req struct {
 		VNetID  *uint   `json:"vnet_id"`
@@ -230,47 +229,54 @@ func updateInterface(w http.ResponseWriter, r *http.Request) {
 
 	userID := mustGetUserIDFromContext(r)
 
-	// The other fields are filled from the request below, the status is set by
-	// proxmox.UpdateInterface
-	var piface = proxmox.Interface{
-		ID:      iface.ID,
+	// Starts from the current values; the fields sent in the request replace
+	// them below. The status is set by proxmox.UpdateInterface
+	var updatedIface = proxmox.Interface{
+		ID:      currentIface.ID,
 		LocalID: 0, // Internal use only
-		VNetID:  0,
-		VlanTag: 0,
-		IPAdd:   "",
-		Gateway: "",
+		VNetID:  currentIface.VNetID,
+		VlanTag: currentIface.VlanTag,
+		IPAdd:   currentIface.IPAdd,
+		Gateway: currentIface.Gateway,
 		Status:  "",
 	}
 
 	if req.VNetID != nil {
-		piface.VNetID = *req.VNetID
+		updatedIface.VNetID = *req.VNetID
 	}
 
 	if req.VlanTag != nil {
-		piface.VlanTag = *req.VlanTag
+		updatedIface.VlanTag = *req.VlanTag
 	}
 
 	if req.IPAdd != nil {
-		piface.IPAdd = *req.IPAdd
+		updatedIface.IPAdd = *req.IPAdd
 	}
 
 	if req.Gateway != nil {
-		piface.Gateway = *req.Gateway
+		updatedIface.Gateway = *req.Gateway
 	}
 
-	n, err := db.GetNetByID(piface.VNetID)
+	targetNet, err := db.GetNetByID(updatedIface.VNetID)
 	if err != nil {
 		http.Error(w, "vnet not found", http.StatusBadRequest)
 
 		return
 	}
 
-	if n.OwnerType == "User" && n.OwnerID != userID {
-		http.Error(w, "vnet does not belong to the user", http.StatusForbidden)
+	switch targetNet.OwnerType {
+	case "User":
+		if targetNet.OwnerID != userID {
+			http.Error(w, "vnet does not belong to the user", http.StatusForbidden)
 
-		return
-	} else if n.OwnerType == "Group" {
-		role, err := db.GetUserRoleInGroup(userID, n.OwnerID)
+			return
+		} else if vm.OwnerType == "Group" || vm.OwnerID != targetNet.OwnerID {
+			http.Error(w, "VM does not belong to the same user as the vnet", http.StatusForbidden)
+
+			return
+		}
+	case "Group":
+		role, err := db.GetUserRoleInGroup(userID, targetNet.OwnerID)
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
 				http.Error(w, "group not found or user not in group", http.StatusBadRequest)
@@ -288,15 +294,54 @@ func updateInterface(w http.ResponseWriter, r *http.Request) {
 
 			return
 		}
+
+		// Interfaces can only be moved to vnets of the same group as the VM
+		if vm.OwnerType != "Group" || vm.OwnerID != targetNet.OwnerID {
+			http.Error(w, "VM does not belong to the same group as the vnet", http.StatusForbidden)
+
+			return
+		}
 	}
 
-	if err := proxmox.InterfacesChecks(n, &piface); err != nil {
+	if updatedIface.Gateway != "" {
+		// We need to check if there is already another interface with a gateway
+		// on the same VM.
+		vmMutex := getVMMutex(uint(vm.ID))
+
+		vmMutex.Lock()
+		defer vmMutex.Unlock()
+
+		vmIfaces, err := db.GetInterfacesByVMID(vm.ID)
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+
+			return
+		}
+
+		if slices.ContainsFunc(vmIfaces, func(other db.Interface) bool { return other.ID != currentIface.ID && other.Gateway != "" }) {
+			http.Error(w, "only one interface with gateway allowed per VM", http.StatusBadRequest)
+
+			return
+		}
+	}
+
+	if err := proxmox.InterfacesChecks(targetNet, &updatedIface); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 
 		return
 	}
 
-	if err := proxmox.UpdateInterface(&piface); err != nil {
+	if err := proxmox.UpdateInterface(&updatedIface); err != nil {
+		if errors.Is(err, proxmox.ErrInterfaceNotFound) {
+			http.Error(w, err.Error(), http.StatusNotFound)
+
+			return
+		} else if errors.Is(err, proxmox.ErrInvalidVMState) || errors.Is(err, proxmox.ErrInvalidInterfaceState) {
+			http.Error(w, err.Error(), http.StatusConflict)
+
+			return
+		}
+
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 
 		return
