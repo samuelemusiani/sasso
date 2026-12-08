@@ -104,7 +104,7 @@ func GetPortForwardByID(id uint) (*PortForward, error) {
 
 func GetPortForwardsByUserID(userID uint) ([]PortForward, error) {
 	var pfs []PortForward
-	if err := db.Where(&PortForward{OwnerID: userID}).Find(&pfs).Error; err != nil {
+	if err := db.Where("owner_id = ? AND owner_type = ?", userID, "User").Find(&pfs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get port forwards for user: %w", err)
 	}
 
