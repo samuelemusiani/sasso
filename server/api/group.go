@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -67,6 +68,8 @@ func listUserGroups(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var groupNameRegex = regexp.MustCompile(`^[A-Za-z0-9 ._-]+$`)
+
 type createGroupRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -90,6 +93,12 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.Name) > 64 {
 		http.Error(w, "Group name too long", http.StatusBadRequest)
+
+		return
+	}
+
+	if !groupNameRegex.MatchString(req.Name) {
+		http.Error(w, "Group name may contain only letters, digits, space, '.', '_' and '-'", http.StatusBadRequest)
 
 		return
 	}
@@ -888,6 +897,12 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.Name) > 64 {
 		http.Error(w, "Group name too long", http.StatusBadRequest)
+
+		return
+	}
+
+	if !groupNameRegex.MatchString(req.Name) {
+		http.Error(w, "Group name may contain only letters, digits, space, '.', '_' and '-'", http.StatusBadRequest)
 
 		return
 	}
