@@ -36,6 +36,9 @@ var (
 	limitsConfig  config.Limits
 
 	wireguardConfig config.Wireguard
+	// vpnServiceAddress is the address of the WireGuard interface of the VPN
+	// service, with the prefix length of the VPN subnet
+	vpnServiceAddress string
 	// vmsSubnet is the address block of all the nets, routed through the VPN
 	vmsSubnet string
 )
@@ -79,8 +82,11 @@ func Init(apiLogger *slog.Logger, c Config) error {
 
 	portForwards = c.PortForwards
 	limitsConfig = c.Limits
-	wireguardConfig = c.Wireguard
 	vmsSubnet = c.Network.UsableSubnet
+
+	if err := setWireguardVars(c.Wireguard); err != nil {
+		return err
+	}
 
 	// Middleware
 	publicRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
@@ -491,6 +497,35 @@ func checkLimitsConfig(c config.Limits) error {
 	if c.MaxPendingInvitationsPerUser == 0 {
 		return errors.New("limits max pending invitations per user cannot be zero")
 	}
+
+	return nil
+}
+
+// setWireguardVars sets wireguardConfig, with the listen port defaulting to the
+// port of the endpoint, and vpnServiceAddress
+func setWireguardVars(c config.Wireguard) error {
+	wireguardConfig = c
+
+	if wireguardConfig.ListenPort == 0 {
+		_, port, err := net.SplitHostPort(wireguardConfig.Endpoint)
+		if err != nil {
+			return fmt.Errorf("wireguard endpoint %q is not in the host:port form: %w", wireguardConfig.Endpoint, err)
+		}
+
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return fmt.Errorf("wireguard endpoint %q has an invalid port: %w", wireguardConfig.Endpoint, err)
+		}
+
+		wireguardConfig.ListenPort = uint16(p)
+	}
+
+	vpnSubnet, err := ipaddr.NewIPAddressString(wireguardConfig.VPNSubnet).ToAddress()
+	if err != nil || vpnSubnet == nil {
+		return fmt.Errorf("wireguard vpn subnet %q is not valid: %w", wireguardConfig.VPNSubnet, err)
+	}
+
+	vpnServiceAddress = vpnSubnet.GetUpper().Increment(-1).String()
 
 	return nil
 }

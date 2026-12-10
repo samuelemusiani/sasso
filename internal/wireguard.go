@@ -10,7 +10,7 @@ import (
 	"samuelemusiani/sasso/internal/auth"
 )
 
-func FetchWireguardPeers(parentCtx context.Context, endpoint, secret string) (vpns []WireguardPeer, err error) {
+func FetchWireguard(parentCtx context.Context, endpoint, secret string) (wg *Wireguard, err error) {
 	client := http.Client{Timeout: 10 * time.Second}
 
 	req, err := http.NewRequestWithContext(parentCtx, http.MethodGet, endpoint+"/internal/vpn/wireguard", nil)
@@ -35,10 +35,12 @@ func FetchWireguardPeers(parentCtx context.Context, endpoint, secret string) (vp
 		return nil, fmt.Errorf("failed to fetch vpn status: non-200 status code. %s", res.Status)
 	}
 
-	err = json.NewDecoder(res.Body).Decode(&vpns)
+	wg = &Wireguard{}
+
+	err = json.NewDecoder(res.Body).Decode(wg)
 	if err != nil {
 		return nil, fmt.Errorf("failed to decode vpn status: %w", err)
 	}
 
-	return vpns, nil
+	return wg, nil
 }

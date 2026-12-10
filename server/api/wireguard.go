@@ -91,7 +91,16 @@ func internalWireguardPeers(w http.ResponseWriter, _ *http.Request) {
 
 	w.Header().Set("Content-Type", "application/json")
 
-	if err := json.NewEncoder(w).Encode(peers); err != nil {
+	res := internal.Wireguard{
+		Interface: internal.WireguardInterface{
+			PublicKey:  wireguardConfig.PublicKey,
+			ListenPort: wireguardConfig.ListenPort,
+			Address:    vpnServiceAddress,
+		},
+		Peers: peers,
+	}
+
+	if err := json.NewEncoder(w).Encode(res); err != nil {
 		logger.Error("Failed to encode wireguard peers", "error", err)
 		http.Error(w, "Failed to encode wireguard peers", http.StatusInternalServerError)
 

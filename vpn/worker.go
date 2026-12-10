@@ -64,11 +64,15 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 		// server state and reconciles the host to it. If the peers cannot be
 		// fetched, the host is left untouched. If only the nets cannot be
 		// fetched, the peers are applied and the firewall is left untouched.
+		//
+		// The interface itself (key, port, address) is set up by hand. It is
+		// only checked against the server config: if it does not match, the
+		// cycle fails and neither the peers nor the firewall are applied.
 		failed = false
 
 		// ----- peers -----
 
-		peers, err := internal.FetchWireguardPeers(parentCtx, serverConfig.Endpoint, serverConfig.Secret)
+		wanted, err := internal.FetchWireguard(parentCtx, serverConfig.Endpoint, serverConfig.Secret)
 		if err != nil {
 			logger.Error("failed to fetch wireguard peers from main server", "error", err)
 
@@ -77,9 +81,40 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			continue
 		}
 
-		peers = validWireguardPeers(logger, peers)
+		peers := validWireguardPeers(logger, wanted.Peers)
 
-		err = applyWireguardPeers(logger, dev, peers)
+		state, err := dev.State()
+		if err != nil {
+			logger.Error("failed to get current wireguard interface state", "error", err)
+
+			failed = true
+
+			continue
+		}
+
+		var mismatches []error
+
+		if state.PublicKey != wanted.Interface.PublicKey {
+			mismatches = append(mismatches, fmt.Errorf("public key is %q, server config has %q", state.PublicKey, wanted.Interface.PublicKey))
+		}
+
+		if state.ListenPort != wanted.Interface.ListenPort {
+			mismatches = append(mismatches, fmt.Errorf("listen port is %d, server config has %d", state.ListenPort, wanted.Interface.ListenPort))
+		}
+
+		if !slices.Contains(state.Addresses, wanted.Interface.Address) {
+			mismatches = append(mismatches, fmt.Errorf("addresses are %v, server config has %q", state.Addresses, wanted.Interface.Address))
+		}
+
+		if len(mismatches) > 0 {
+			logger.Error("wireguard interface does not match the server config, not applying peers and firewall", "error", errors.Join(mismatches...))
+
+			failed = true
+
+			continue
+		}
+
+		err = applyWireguardPeers(logger, dev, state.Peers, peers)
 		if err != nil {
 			logger.Error("failed to apply wireguard peers", "error", err)
 
@@ -157,21 +192,20 @@ func validWireguardPeers(logger *slog.Logger, peers []internal.WireguardPeer) []
 	return valid
 }
 
-// applyWireguardPeers makes the peers of dev match peers: it removes the
-// peers that are not in peers and sets the peers that are missing or have
-// different allowed IPs. It goes on after a failure and returns all of them.
-func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, peers []internal.WireguardPeer) error {
-	current, err := dev.Peers()
-	if err != nil {
-		return fmt.Errorf("failed to get current wireguard peers: %w", err)
-	}
-
+// applyWireguardPeers makes the peers of dev, current, match peers: it
+// removes the peers that are not in peers and sets the peers that are missing
+// or have different allowed IPs. It goes on after a failure and returns all of
+// them.
+func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, current map[string][]string, peers []internal.WireguardPeer) error {
 	wanted := make(map[string]string, len(peers))
 	for _, p := range peers {
 		wanted[p.PublicKey] = p.IP
 	}
 
-	var errs []error
+	var (
+		errs []error
+		err  error
+	)
 
 	// Removing first frees the addresses of deleted peers before they are
 	// set on new peers

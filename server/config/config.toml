@@ -116,6 +116,10 @@ endpoint = "130.136.201.124:51820"
 # usable address is reserved for the VPN service. Changing it does not move
 # existing peers.
 vpn_subnet = "10.253.0.0/24"
+# Port the WireGuard interface of the VPN service listens on. Set it only if
+# it differs from the port of the endpoint (NAT or port forward in front of
+# the VPN service).
+# listen_port = 51820
 
 [limits]
 # Maximum number of groups a user can own

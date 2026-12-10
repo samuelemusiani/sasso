@@ -112,6 +112,9 @@ type Wireguard struct {
 	PublicKey string `toml:"public_key"`
 	Endpoint  string `toml:"endpoint"`
 	VPNSubnet string `toml:"vpn_subnet"`
+	// ListenPort is the port the interface listens on. Zero means the port of
+	// Endpoint.
+	ListenPort uint16 `toml:"listen_port"`
 }
 
 type Limits struct {

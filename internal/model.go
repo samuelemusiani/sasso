@@ -13,6 +13,21 @@ type Net struct {
 	UserIDs []uint `json:"user_ids"` // IDs of users who have access to this network
 }
 
+// Wireguard is what the VPN service must apply: the configuration of its
+// WireGuard interface and the peers
+type Wireguard struct {
+	Interface WireguardInterface `json:"interface"`
+	Peers     []WireguardPeer    `json:"peers"`
+}
+
+// WireguardInterface is how the WireGuard interface of the VPN service must be
+// configured. The VPN service only checks it, it does not change it.
+type WireguardInterface struct {
+	PublicKey  string `json:"public_key"`
+	ListenPort uint16 `json:"listen_port"`
+	Address    string `json:"address"` // With the prefix length of the VPN subnet
+}
+
 // WireguardPeer is what the VPN service needs to configure a peer. The
 // private key of the peer never leaves the server.
 type WireguardPeer struct {

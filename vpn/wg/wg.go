@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"os/exec"
 	"slices"
+	"strconv"
 	"strings"
 )
 
@@ -54,20 +56,57 @@ func (i *Interface) execute(args ...string) (stdout string, stderr string, err e
 	return stdoutBuff.String(), stderrBuff.String(), err
 }
 
-// Peers returns the allowed IPs of each peer of the interface, sorted, by
-// public key
-func (i *Interface) Peers() (map[string][]string, error) {
+// State is the current configuration of the interface
+type State struct {
+	PublicKey  string
+	ListenPort uint16
+	Addresses  []string            // Addresses of the interface, with prefix length
+	Peers      map[string][]string // Allowed IPs of each peer, sorted, by public key
+}
+
+func (i *Interface) State() (*State, error) {
 	stdout, stderr, err := i.execute("show", i.name, "dump")
 	if err != nil {
-		return nil, fmt.Errorf("failed to dump peers: %w, stderr: %s", err, stderr)
+		return nil, fmt.Errorf("failed to dump interface: %w, stderr: %s", err, stderr)
 	}
 
-	// The first line is the interface, every other line is a peer: public
-	// key, preshared key, endpoint, allowed IPs, latest handshake, received
-	// bytes, sent bytes and persistent keepalive, separated by tabs
-	peers := make(map[string][]string)
-
+	// The first line is the interface: private key, public key, listen port
+	// and fwmark. Every other line is a peer: public key, preshared key,
+	// endpoint, allowed IPs, latest handshake, received bytes, sent bytes and
+	// persistent keepalive. Fields are separated by tabs.
 	lines := strings.Split(strings.TrimSpace(stdout), "\n")
+
+	fields := strings.Split(lines[0], "\t")
+	if len(fields) < 3 {
+		return nil, fmt.Errorf("interface line of wg dump has %d fields, want at least 3", len(fields))
+	}
+
+	listenPort, err := strconv.ParseUint(fields[2], 10, 16)
+	if err != nil {
+		return nil, fmt.Errorf("invalid listen port %q in wg dump: %w", fields[2], err)
+	}
+
+	state := &State{
+		PublicKey:  fields[1],
+		ListenPort: uint16(listenPort),
+		Addresses:  nil,
+		Peers:      make(map[string][]string),
+	}
+
+	netInterface, err := net.InterfaceByName(i.name)
+	if err != nil {
+		return nil, fmt.Errorf("failed to get interface %s: %w", i.name, err)
+	}
+
+	addrs, err := netInterface.Addrs()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get addresses of interface %s: %w", i.name, err)
+	}
+
+	for _, a := range addrs {
+		state.Addresses = append(state.Addresses, a.String())
+	}
+
 	for _, l := range lines[1:] {
 		l = strings.TrimSpace(l)
 		if l == "" {
@@ -85,10 +124,10 @@ func (i *Interface) Peers() (map[string][]string, error) {
 			slices.Sort(allowedIPs)
 		}
 
-		peers[fields[0]] = allowedIPs
+		state.Peers[fields[0]] = allowedIPs
 	}
 
-	return peers, nil
+	return state, nil
 }
 
 // SetPeer adds the peer to the interface, or replaces its allowed IPs if it
