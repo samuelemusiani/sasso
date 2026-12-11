@@ -82,6 +82,13 @@ func addRealm(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logger.Error("Failed to read request body", "error", err)
+
+		if mbe := new(http.MaxBytesError); errors.As(err, &mbe) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 
 		return
@@ -348,6 +355,13 @@ func updateRealm(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logger.Error("Failed to read request body", "error", err)
+
+		if mbe := new(http.MaxBytesError); errors.As(err, &mbe) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 
 		return

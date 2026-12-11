@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"path"
 	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
@@ -43,6 +44,15 @@ var (
 	vmsSubnet string
 )
 
+const (
+	maxBodyBytes      = 1 << 20
+	maxLoginBodyBytes = 8 << 10
+	maxHeaderBytes    = 64 << 10
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	idleTimeout       = 120 * time.Second
+)
+
 // Config holds what the API needs to start. Key and FrontFS are prepared by
 // main, the other fields come from the config file
 type Config struct {
@@ -71,13 +81,21 @@ func Init(apiLogger *slog.Logger, c Config) error {
 
 	// Servers
 	publicServer = &http.Server{
-		Addr:    c.PublicServer.Bind,
-		Handler: publicRouter,
+		Addr:              c.PublicServer.Bind,
+		Handler:           publicRouter,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	privateServer = &http.Server{
-		Addr:    c.PrivateServer.Bind,
-		Handler: privateRouter,
+		Addr:              c.PrivateServer.Bind,
+		Handler:           privateRouter,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	portForwards = c.PortForwards
@@ -92,10 +110,12 @@ func Init(apiLogger *slog.Logger, c Config) error {
 	publicRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
 	publicRouter.Use(middleware.Recoverer)
 	publicRouter.Use(middleware.CleanPath)
+	publicRouter.Use(middleware.RequestSize(maxBodyBytes))
 
 	privateRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
 	privateRouter.Use(middleware.Recoverer)
 	privateRouter.Use(middleware.CleanPath)
+	privateRouter.Use(middleware.RequestSize(maxBodyBytes))
 
 	apiRouter := chi.NewRouter()
 

@@ -36,9 +36,18 @@ type returnUser struct {
 }
 
 func login(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
+
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logger.Error("failed to read body", "error", err)
+
+		if mbe := new(http.MaxBytesError); errors.As(err, &mbe) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+
 		http.Error(w, "Failed to read body", http.StatusBadRequest)
 
 		return
