@@ -12,7 +12,6 @@ import (
 	"time"
 
 	gprox "github.com/luthermonson/go-proxmox"
-	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"samuelemusiani/sasso/server/db"
 	"samuelemusiani/sasso/server/notify"
 )
@@ -312,7 +311,73 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
+	// Proxmox deletes a VNet even if a VM config still uses it as bridge
+	resources, err := getProxmoxResources(parentCtx, cluster, "vm")
+	if err != nil {
+		logger.Error("failed to get Proxmox cluster resources, not deleting VNets", "error", err)
+
+		return
+	}
+
+	bridgeUsers := make(map[string][]uint64)
+	nodes := make(map[string]*gprox.Node)
+
+	var unreadable []uint64
+
+	for _, r := range resources {
+		if r.Type != "qemu" {
+			continue
+		}
+
+		node, ok := nodes[r.Node]
+		if !ok {
+			node, err = getProxmoxNode(parentCtx, client, r.Node)
+			if err != nil {
+				logger.Error("failed to get Proxmox node", "node", r.Node, "error", err)
+
+				unreadable = append(unreadable, r.VMID)
+
+				continue
+			}
+
+			nodes[r.Node] = node
+		}
+
+		vm, err := getProxmoxVM(parentCtx, node, int(r.VMID))
+		if err != nil {
+			logger.Error("failed to get Proxmox VM", "vmid", r.VMID, "error", err)
+
+			unreadable = append(unreadable, r.VMID)
+
+			continue
+		}
+
+		for _, n := range vm.VirtualMachineConfig.Nets {
+			for part := range strings.SplitSeq(n, ",") {
+				if bridge, found := strings.CutPrefix(part, "bridge="); found {
+					bridgeUsers[bridge] = append(bridgeUsers[bridge], r.VMID)
+				}
+			}
+		}
+	}
+
+	// A node that is down makes the configs of its VMs unreadable, so no VNet
+	// is deleted until it is back. Accepted for now.
+	if len(unreadable) > 0 {
+		logger.Error("Can't read the config of some VMs, not deleting VNets", "vmids", unreadable)
+
+		return
+	}
+
+	deleted := make([]db.Net, 0, len(vnets))
+
 	for _, v := range vnets {
+		if vmids, ok := bridgeUsers[v.Name]; ok {
+			logger.Error("VNet is still used by VMs on Proxmox, not deleting it", "vnet", v.Name, "vmids", vmids)
+
+			continue
+		}
+
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		err := cluster.DeleteSDNVNet(ctx, v.Name)
 
@@ -324,12 +389,16 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
+		deleted = append(deleted, v)
+
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusDeleting))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusDeleting, "err", err)
-
-			continue
 		}
+	}
+
+	if len(deleted) == 0 {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -353,7 +422,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	if isSuccessful {
 		logger.Debug("SDN changes applied successfully")
 
-		for _, v := range vnets {
+		for _, v := range deleted {
 			err = db.DeleteNetByID(v.ID)
 			if err != nil {
 				logger.Error("failed to delete VNet from DB", "vnet", v.Name, "err", err)
@@ -362,7 +431,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	} else {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
-		for _, v := range vnets {
+		for _, v := range deleted {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
@@ -1566,16 +1635,22 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		gatewayIPAddress := ipaddr.NewIPAddressString(iface.Gateway)
-		gatewayIPAddressNoMask := gatewayIPAddress.GetAddress().WithoutPrefixLen().String()
+		removeCard := func() {
+			toDelete := fmt.Sprintf("net%d,ipconfig%d", firstEmptyIndex, firstEmptyIndex)
+
+			isSuccessful, err := configureVM(context.WithoutCancel(parentCtx), vm, gprox.VirtualMachineOption{Name: "delete", Value: toDelete})
+			if err != nil || !isSuccessful {
+				logger.Error("failed to remove network interface from Proxmox VM after failed creation", "vmid", iface.VMID, "interface_id", iface.ID, "options", toDelete, "error", err)
+
+				return
+			}
+
+			logger.Warn("Removed network interface from Proxmox VM after failed creation", "vmid", iface.VMID, "interface_id", iface.ID, "options", toDelete)
+		}
 
 		o2 := gprox.VirtualMachineOption{
 			Name:  "ipconfig" + strconv.Itoa(firstEmptyIndex),
-			Value: "ip=" + iface.IPAdd,
-		}
-
-		if iface.Gateway != "" {
-			o2.Value = fmt.Sprintf("%s,gw=%s", o2.Value, gatewayIPAddressNoMask)
+			Value: ipConfigValue(&iface),
 		}
 
 		logger.Debug("Configuring network interface on Proxmox VM", "option", o2)
@@ -1583,12 +1658,14 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		isSuccessful, err = configureVM(parentCtx, vm, o2)
 		if err != nil {
 			logger.Error("failed to configure network interface on Proxmox VM", "error", err)
+			removeCard()
 
 			continue
 		}
 
 		if !isSuccessful {
 			logger.Error("failed to configure network interface on Proxmox VM")
+			removeCard()
 
 			continue
 		}
@@ -1608,6 +1685,7 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		err = db.UpdateInterface(&iface)
 		if err != nil {
 			logger.Error("failed to update interface status to ready", "interface", iface, "err", err)
+			removeCard()
 
 			continue
 		}
@@ -1665,7 +1743,7 @@ func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
 		t, err := vm.Config(ctx, gprox.VirtualMachineOption{
 			Name:  "delete",
-			Value: fmt.Sprintf("net%d", iface.LocalID),
+			Value: fmt.Sprintf("net%d,ipconfig%d", iface.LocalID, iface.LocalID),
 		})
 
 		cancel()
@@ -2156,6 +2234,12 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			logger.Error("failed to restore backup", "id", r.ID, "vmid", r.VMID, "error", err)
 
 			err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreFailed)
+			if errors.Is(err, errRestoredNetsNotReconciled) {
+				logger.Error("failed to reconcile network cards after failed restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
+
+				continue
+			}
+
 			if err != nil {
 				logger.Error("failed to reconcile VM after failed restore", "id", r.ID, "vmid", r.VMID, "error", err)
 			}
@@ -2171,6 +2255,12 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		// The reconciliation must happen before the request is marked as
 		// completed: a VM with a pending restore request can't be started.
 		err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreSucceeded)
+		if errors.Is(err, errRestoredNetsNotReconciled) {
+			logger.Error("failed to reconcile network cards after restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
+
+			continue
+		}
+
 		if err != nil {
 			logger.Error("failed to reconcile VM after restore, setting it to pre-configuring", "id", r.ID, "vmid", r.VMID, "error", err)
 
@@ -2196,6 +2286,8 @@ const (
 	restoreFailed
 )
 
+var errRestoredNetsNotReconciled = errors.New("network cards not reconciled after restore")
+
 // reconcileVMAfterRestore aligns the DB row and the Proxmox VM after a restore
 // (successful or not). Cores and RAM in the DB are authoritative: if the VM in
 // Proxmox does not match, the VM is set to 'pre-configuring' so that
@@ -2210,6 +2302,11 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	v, err := db.GetVMByID(vmID)
 	if err != nil {
 		return fmt.Errorf("failed to get VM %d from DB: %w", vmID, err)
+	}
+
+	err = reconcileRestoredNets(parentCtx, vm, vmID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRestoredNetsNotReconciled, err)
 	}
 
 	realCores := vm.VirtualMachineConfig.Cores
@@ -2232,6 +2329,110 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	}
 
 	return reconcileRestoredDisk(vm, v, outcome)
+}
+
+// reconcileRestoredNets keeps only the cards that match a ready interface row
+func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, vmID uint64) error {
+	ifaces, err := db.GetInterfacesByVMID(vmID)
+	if err != nil {
+		return fmt.Errorf("failed to get interfaces of VM %d: %w", vmID, err)
+	}
+
+	netNames := make(map[uint]string)
+
+	for _, iface := range ifaces {
+		if _, ok := netNames[iface.VNetID]; ok {
+			continue
+		}
+
+		n, err := db.GetNetByID(iface.VNetID)
+		if err != nil {
+			return fmt.Errorf("failed to get net %d: %w", iface.VNetID, err)
+		}
+
+		netNames[iface.VNetID] = n.Name
+	}
+
+	keptCards := make(map[string]bool)
+	keptIfaces := make(map[uint]bool)
+
+	for key, value := range vm.VirtualMachineConfig.Nets {
+		bridge, tag := "", ""
+
+		for part := range strings.SplitSeq(value, ",") {
+			if b, found := strings.CutPrefix(part, "bridge="); found {
+				bridge = b
+			} else if t, found := strings.CutPrefix(part, "tag="); found {
+				tag = t
+			}
+		}
+
+		ipconfig := vm.VirtualMachineConfig.IPConfigs["ipconfig"+strings.TrimPrefix(key, "net")]
+
+		i := slices.IndexFunc(ifaces, func(iface db.Interface) bool {
+			wantTag := ""
+			if iface.VlanTag != 0 {
+				wantTag = strconv.FormatUint(uint64(iface.VlanTag), 10)
+			}
+
+			return key == fmt.Sprintf("net%d", iface.LocalID) &&
+				iface.Status == string(InterfaceStatusReady) &&
+				bridge == netNames[iface.VNetID] &&
+				tag == wantTag &&
+				ipconfig == ipConfigValue(&iface)
+		})
+		if i != -1 {
+			keptCards[key] = true
+			keptIfaces[ifaces[i].ID] = true
+		}
+	}
+
+	var toDelete []string
+
+	for key := range vm.VirtualMachineConfig.Nets {
+		if !keptCards[key] {
+			toDelete = append(toDelete, key)
+		}
+	}
+
+	for key := range vm.VirtualMachineConfig.IPConfigs {
+		if !keptCards["net"+strings.TrimPrefix(key, "ipconfig")] {
+			toDelete = append(toDelete, key)
+		}
+	}
+
+	if len(toDelete) > 0 {
+		slices.Sort(toDelete)
+		logger.Warn("Removing network cards not declared by Sasso after restore", "vmid", vmID, "options", toDelete)
+
+		isSuccessful, err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "delete", Value: strings.Join(toDelete, ",")})
+		if err != nil {
+			return fmt.Errorf("failed to remove network cards of VM %d: %w", vmID, err)
+		}
+
+		if !isSuccessful {
+			return fmt.Errorf("failed to remove network cards of VM %d", vmID)
+		}
+	}
+
+	for _, iface := range ifaces {
+		switch {
+		case keptIfaces[iface.ID] || iface.Status == string(InterfaceStatusPreCreating):
+		case iface.Status == string(InterfaceStatusPreDeleting) || iface.Status == string(InterfaceStatusDeleting):
+			// deleteInterfaces would delete the card now at its stale LocalID
+			err = db.DeleteInterfaceByID(iface.ID)
+			if err != nil {
+				return fmt.Errorf("failed to delete interface %d: %w", iface.ID, err)
+			}
+		default:
+			err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusPreCreating))
+			if err != nil {
+				return fmt.Errorf("failed to set interface %d to pre-creating: %w", iface.ID, err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // reconcileRestoredDisk applies the disk policy after a restore: the disk

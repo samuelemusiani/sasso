@@ -172,7 +172,7 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 
 	iface, err := proxmox.NewInterface(uint(vm.ID), req.VNetID, req.VlanTag, req.IPAdd, req.Gateway)
 	if err != nil {
-		if errors.Is(err, proxmox.ErrInvalidVMState) || errors.Is(err, proxmox.ErrMaxNumberOfInterfaces) {
+		if errors.Is(err, proxmox.ErrInvalidVMState) || errors.Is(err, proxmox.ErrMaxNumberOfInterfaces) || errors.Is(err, proxmox.ErrVNetNotReady) {
 			http.Error(w, err.Error(), http.StatusConflict)
 
 			return
@@ -336,7 +336,7 @@ func updateInterface(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusNotFound)
 
 			return
-		} else if errors.Is(err, proxmox.ErrInvalidVMState) || errors.Is(err, proxmox.ErrInvalidInterfaceState) {
+		} else if errors.Is(err, proxmox.ErrInvalidVMState) || errors.Is(err, proxmox.ErrInvalidInterfaceState) || errors.Is(err, proxmox.ErrVNetNotReady) {
 			http.Error(w, err.Error(), http.StatusConflict)
 
 			return

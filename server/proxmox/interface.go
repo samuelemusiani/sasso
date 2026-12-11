@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -82,8 +83,12 @@ func NewInterface(vmid uint, vnetID uint, vlanTag uint16, ipAdd string, gateway 
 		return nil, ErrMaxNumberOfInterfaces
 	}
 
-	iface, err := db.NewInterface(vmid, vnetID, vlanTag, ipAdd, gateway, string(InterfaceStatusPreCreating))
+	iface, err := db.NewInterface(vmid, vnetID, vlanTag, ipAdd, gateway, string(InterfaceStatusPreCreating), string(VNetStatusReady))
 	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) || errors.Is(err, db.ErrNotFound) {
+			return nil, ErrVNetNotReady
+		}
+
 		logger.Error("Failed to create new interface", "error", err)
 
 		return nil, err
@@ -176,8 +181,12 @@ func UpdateInterface(iface *Interface) error {
 	dbIface.Gateway = iface.Gateway
 	dbIface.Status = string(InterfaceStatusPreConfiguring)
 
-	err = db.UpdateInterface(dbIface)
+	err = db.UpdateInterfaceIfNetStatus(dbIface, string(VNetStatusReady))
 	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) || errors.Is(err, db.ErrNotFound) {
+			return ErrVNetNotReady
+		}
+
 		logger.Error("Failed to update interface", "interfaceID", iface.ID, "error", err)
 
 		return err
@@ -191,10 +200,9 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 		return errors.New("vlan_tag must be 0 for non-vlan-aware vnets")
 	}
 
-	reqIPAdd := ipaddr.NewIPAddressString(iface.IPAdd)
-
-	if !reqIPAdd.IsPrefixed() {
-		return errors.New("ip_add must have a subnet mask")
+	prefix, err := netip.ParsePrefix(iface.IPAdd)
+	if err != nil || !prefix.Addr().Is4() || prefix.Bits() < 8 {
+		return errors.New("ip_add must be an IPv4 address with a prefix length between 8 and 32")
 	}
 
 	if iface.Gateway == "" {
@@ -202,6 +210,13 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 	}
 
 	// Gateway checks
+
+	gw, err := netip.ParseAddr(iface.Gateway)
+	if err != nil || !gw.Is4() {
+		return errors.New("gateway must be an IPv4 address without a subnet mask")
+	}
+
+	reqIPAdd := ipaddr.NewIPAddressString(iface.IPAdd)
 
 	zero, err := reqIPAdd.GetAddress().ToZeroHost()
 	if err != nil {
@@ -211,10 +226,6 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 	reqGateway := ipaddr.NewIPAddressString(iface.Gateway).GetAddress()
 	if !zero.PrefixContains(reqGateway) {
 		return errors.New("gateway must be within ip subnet")
-	}
-
-	if reqGateway.IsPrefixed() {
-		return errors.New("gateway must not have a subnet mask")
 	}
 
 	host, err := reqIPAdd.ToHostAddress()

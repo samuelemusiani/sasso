@@ -6,6 +6,7 @@ import (
 
 	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // subnetAllocationLockKey names the transaction-level advisory lock taken by
@@ -314,6 +315,56 @@ func UpdateVNetStatus(id uint, status string) error {
 	logger.Debug("Updated VNet status", "netID", id, "status", status)
 
 	return nil
+}
+
+func UpdateVNetStatusIfNoInterfaces(id uint, status string) error {
+	err := db.Transaction(func(tx *gorm.DB) error {
+		_, err := lockNetTransaction(tx, id)
+		if err != nil {
+			return err
+		}
+
+		var count int64
+
+		err = tx.Model(&Interface{}).Where("v_net_id = ?", id).Count(&count).Error
+		if err != nil {
+			return fmt.Errorf("failed to count interfaces of VNet: %w", err)
+		}
+
+		if count > 0 {
+			return ErrResourcesInUse
+		}
+
+		err = tx.Model(&Net{}).Where("id = ?", id).Update("status", status).Error
+		if err != nil {
+			return fmt.Errorf("failed to update VNet status: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+
+	logger.Debug("Updated VNet status", "netID", id, "status", status)
+
+	return nil
+}
+
+func lockNetTransaction(tx *gorm.DB, netID uint) (*Net, error) {
+	var net Net
+
+	err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).
+		First(&net, netID).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return nil, ErrNotFound
+		}
+
+		return nil, fmt.Errorf("failed to lock net: %w", err)
+	}
+
+	return &net, nil
 }
 
 func DeleteNetByID(id uint) error {

@@ -26,6 +26,7 @@ var (
 
 	ErrVNetNotFound            = errors.New("VNet not found")
 	ErrVNetHasActiveInterfaces = errors.New("VNet has active interfaces")
+	ErrVNetNotReady            = errors.New("VNet is not ready")
 	ErrVNetNameExists          = errors.New("VNet name already exists")
 	ErrVNetHasTaggedInterfaces = errors.New("VNet has tagged interfaces")
 	ErrNoSubnetAvailable       = errors.New("no subnet available")
@@ -236,19 +237,6 @@ func DeleteNet(userID uint, netID uint) error {
 		return ErrVNetNotFound
 	}
 
-	interfaces, err := db.GetInterfacesByVNetID(netID)
-	if err != nil {
-		logger.Error("Failed to get interfaces by net ID", "userID", userID, "netID", netID, "error", err)
-
-		return err
-	}
-
-	if len(interfaces) > 0 {
-		logger.Error("Cannot delete net with active interfaces", "ownerID", userID, "netID", netID)
-
-		return ErrVNetHasActiveInterfaces
-	}
-
 	switch net.OwnerType {
 	case "User":
 		if net.OwnerID != userID {
@@ -275,7 +263,18 @@ func DeleteNet(userID uint, netID uint) error {
 		return ErrVNetNotFound
 	}
 
-	if err := db.UpdateVNetStatus(netID, string(VNetStatusPreDeleting)); err != nil {
+	err = db.UpdateVNetStatusIfNoInterfaces(netID, string(VNetStatusPreDeleting))
+	if err != nil {
+		if errors.Is(err, db.ErrResourcesInUse) {
+			logger.Error("Cannot delete net with active interfaces", "ownerID", userID, "netID", netID)
+
+			return ErrVNetHasActiveInterfaces
+		}
+
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrVNetNotFound
+		}
+
 		logger.Error("Failed to update net status to pre-deleting", "userID", userID, "netID", netID, "error", err)
 
 		return err

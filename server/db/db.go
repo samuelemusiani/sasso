@@ -32,6 +32,7 @@ var (
 	ErrResourcesInUse        = errors.New("resources are in use")
 	ErrNoSubnetAvailable     = errors.New("no subnet available")
 	ErrNoAddressAvailable    = errors.New("no address available")
+	ErrNetNotReady           = errors.New("net is not in the required status")
 )
 
 func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits, net config.Network) error {

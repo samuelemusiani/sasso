@@ -72,7 +72,7 @@ func GetInterfacesWithStatus(status string) ([]Interface, error) {
 	return ifaces, nil
 }
 
-func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway string, status string) (*Interface, error) {
+func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway string, status string, netStatus string) (*Interface, error) {
 	iface := &Interface{
 		VMID:    vmID,
 		VNetID:  vNetID,
@@ -82,12 +82,53 @@ func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway 
 		Status:  status,
 	}
 
-	result := db.Create(iface)
-	if result.Error != nil {
-		return nil, fmt.Errorf("failed to create interface: %w", result.Error)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		err := checkNetStatusTransaction(tx, vNetID, netStatus)
+		if err != nil {
+			return err
+		}
+
+		err = tx.Create(iface).Error
+		if err != nil {
+			return fmt.Errorf("failed to create interface: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return iface, nil
+}
+
+func UpdateInterfaceIfNetStatus(iface *Interface, netStatus string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := checkNetStatusTransaction(tx, iface.VNetID, netStatus)
+		if err != nil {
+			return err
+		}
+
+		err = tx.Save(iface).Error
+		if err != nil {
+			return fmt.Errorf("failed to update interface: %w", err)
+		}
+
+		return nil
+	})
+}
+
+func checkNetStatusTransaction(tx *gorm.DB, netID uint, status string) error {
+	net, err := lockNetTransaction(tx, netID)
+	if err != nil {
+		return err
+	}
+
+	if net.Status != status {
+		return ErrNetNotReady
+	}
+
+	return nil
 }
 
 func UpdateInterface(iface *Interface) error {
@@ -120,15 +161,6 @@ func DeleteInterface(iface *Interface) error {
 	}
 
 	return nil
-}
-
-func GetInterfacesByVNetID(vnetID uint) ([]Interface, error) {
-	var ifaces []Interface
-	if err := db.Where("v_net_id = ?", vnetID).Find(&ifaces).Error; err != nil {
-		return nil, fmt.Errorf("failed to get interfaces for VNet: %w", err)
-	}
-
-	return ifaces, nil
 }
 
 func DeleteAllInterfacesByVMID(vmID uint64) error {

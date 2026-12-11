@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/luthermonson/go-proxmox"
+	"github.com/seancfoley/ipaddress-go/ipaddr"
+	"samuelemusiani/sasso/server/db"
 )
 
 const base62Alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -362,4 +364,14 @@ func getProxmoxStorageBackups(parentCtx context.Context, s *proxmox.Storage, vmi
 	}
 
 	return content, nil
+}
+
+func ipConfigValue(iface *db.Interface) string {
+	v := "ip=" + iface.IPAdd
+
+	if iface.Gateway != "" {
+		v += ",gw=" + ipaddr.NewIPAddressString(iface.Gateway).GetAddress().WithoutPrefixLen().String()
+	}
+
+	return v
 }
