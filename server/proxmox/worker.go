@@ -90,7 +90,7 @@ func Worker(ctx context.Context) {
 		workerCycleDurationObserve("configure_vnets", func() { configureVNets(ctx, cluster) })
 		workerCycleDurationObserve("update_vnets", func() { updateVNets(ctx, cluster) })
 
-		workerCycleDurationObserve("create_vms", func() { createVMs(ctx) })
+		workerCycleDurationObserve("create_vms", func() { createVMs(ctx, cluster) })
 		workerCycleDurationObserve("update_vms", func() { updateVMs(ctx, cluster) })
 
 		workerCycleDurationObserve("lifetime_vms", func() { enforceVMLifetimes(ctx) })
@@ -371,8 +371,26 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	}
 }
 
+func vmMarker(v *db.VM) string {
+	return fmt.Sprintf("sasso-%d-%d", v.ID, v.CreatedAt.UnixMicro())
+}
+
+func vmHasMarker(parentCtx context.Context, nodeName string, v *db.VM) (bool, error) {
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return false, err
+	}
+
+	vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
+	if err != nil {
+		return false, err
+	}
+
+	return strings.TrimSpace(vm.VirtualMachineConfig.Description) == vmMarker(v), nil
+}
+
 // createVMs creates VMs from proxmox that are in the 'pre-creating' status.
-func createVMs(parentCtx context.Context) {
+func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -390,6 +408,18 @@ func createVMs(parentCtx context.Context) {
 		return
 	}
 
+	resources, err := getProxmoxResources(parentCtx, cluster, "vm")
+	if err != nil {
+		logger.Error("failed to get Proxmox resources", "error", err)
+
+		return
+	}
+
+	usedVMIDs := make(map[uint64]struct{}, len(resources))
+	for _, r := range resources {
+		usedVMIDs[r.VMID] = struct{}{}
+	}
+
 	// https://github.com/luthermonson/go-proxmox/issues/102
 	var optionFull uint8
 	if cClone.Full {
@@ -405,6 +435,17 @@ func createVMs(parentCtx context.Context) {
 		}
 
 		if v.Status != string(VMStatusPreCreating) {
+			continue
+		}
+
+		if _, ok := usedVMIDs[v.ID]; ok {
+			logger.Error("VMID already in use on Proxmox, not cloning. Setting status to unknown", "vmid", v.ID)
+
+			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
+			if err != nil {
+				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
+			}
+
 			continue
 		}
 
@@ -440,9 +481,10 @@ func createVMs(parentCtx context.Context) {
 		}
 
 		cloningOptions := gprox.VirtualMachineCloneOptions{
-			Full:   optionFull,
-			Target: cClone.TargetNode,
-			Name:   vmName,
+			Full:        optionFull,
+			Target:      cClone.TargetNode,
+			Name:        vmName,
+			Description: vmMarker(&v),
 		}
 
 		// Create the VM in Proxmox
@@ -534,6 +576,17 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 
 		vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
 		if err != nil {
+			continue
+		}
+
+		if strings.TrimSpace(vm.VirtualMachineConfig.Description) != vmMarker(&v) {
+			logger.Error("VM on Proxmox was not created by sasso for this row, not deleting it. Deleting only from DB", "vmid", v.ID, "node", nodeName)
+
+			err = db.DeleteVMByID(v.ID)
+			if err != nil {
+				logger.Error("failed to delete VM", "vmid", v.ID, "err", err)
+			}
+
 			continue
 		}
 
@@ -1090,7 +1143,7 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
-	updateVMsActive(resources)
+	updateVMsActive(parentCtx, resources)
 
 	// Sometimes the server could be restarted while VMs are being created or
 	// deleted, leaving some VMs in 'creating' or 'deleting' status.
@@ -1098,14 +1151,14 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	// 'pre-configuring', otherwise we set them to 'pre-creating' to trigger a creation.
 	// For 'deleting' VMs, if they are not found on Proxmox, we delete them from the DB,
 	// otherwise we set them to 'pre-deleting' to trigger a deletion.
-	updateVMsCreatingDeleting(resources)
+	updateVMsCreatingDeleting(parentCtx, resources)
 
 	// For 'configuring' we just put them to 'pre-configuring' to trigger a
 	// reconfiguration.
 	updateVMsConfiguring()
 }
 
-func updateVMsActive(resources []*gprox.ClusterResource) {
+func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) {
 	allVMStatus := []string{string(VMStatusRunning), string(VMStatusStopped), string(VMStatusPaused)}
 
 	activeVMs, err := db.GetAllActiveVMsWithUnknown()
@@ -1144,9 +1197,22 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 
 		switch {
 		case vm.Status == string(VMStatusUnknown) && statusInSlices:
+			matches, err := vmHasMarker(parentCtx, r.Node, vm)
+			if err != nil {
+				logger.Error("failed to check identity of VM with unknown status", "vmid", r.VMID, "node", r.Node, "err", err)
+
+				continue
+			}
+
+			if !matches {
+				logger.Warn("VM on Proxmox was not created by sasso for this row, leaving status unknown", "vmid", r.VMID, "node", r.Node)
+
+				continue
+			}
+
 			logger.Warn("VM changed status from unknown to a known status", "vmid", r.VMID, "new_status", r.Status)
 
-			err := db.UpdateVMStatus(r.VMID, r.Status)
+			err = db.UpdateVMStatus(r.VMID, r.Status)
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
 			}
@@ -1265,7 +1331,7 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 	}
 }
 
-func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
+func updateVMsCreatingDeleting(parentCtx context.Context, resources []*gprox.ClusterResource) {
 	// We map resources by VMID for easier access
 	vmidToResource := make(map[uint64]*gprox.ClusterResource)
 
@@ -1285,7 +1351,7 @@ func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
 	}
 
 	for _, v := range creatingVMs {
-		_, ok := vmidToResource[v.ID]
+		r, ok := vmidToResource[v.ID]
 		if !ok {
 			logger.Warn("VM in 'creating' status not found in Proxmox. Setting status to 'pre-creating'", "vmid", v.ID)
 
@@ -1293,11 +1359,31 @@ func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreCreating, "err", err)
 			}
+
+			continue
+		}
+
+		matches, err := vmHasMarker(parentCtx, r.Node, &v)
+		if err != nil {
+			logger.Error("failed to check identity of VM in 'creating' status", "vmid", v.ID, "node", r.Node, "err", err)
+
+			continue
+		}
+
+		if !matches {
+			logger.Error("VM in 'creating' status found in Proxmox but not created by sasso for this row. Setting status to 'unknown'", "vmid", v.ID, "node", r.Node)
+
+			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
+			if err != nil {
+				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
+			}
+
+			continue
 		}
 
 		logger.Info("VM in 'creating' status found in Proxmox. Setting status to 'pre-configuring'", "vmid", v.ID)
 
-		err := db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
+		err = db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
 		if err != nil {
 			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
 		}
@@ -1967,7 +2053,8 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		// The restore replaces the whole VM configuration with the one in the
 		// backup. Cores and RAM are forced to the values in the DB, which is
-		// authoritative for the resource limits.
+		// authoritative for the resource limits, and the description to the
+		// marker, which older backups may lack.
 		v, err := db.GetVMByID(uint64(r.VMID))
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
@@ -2042,6 +2129,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			{Name: "archive", Value: r.Volid},
 			{Name: "cores", Value: v.Cores},
 			{Name: "memory", Value: v.RAM},
+			{Name: "description", Value: vmMarker(v)},
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
