@@ -37,30 +37,6 @@ type UserGroup struct {
 	Role      string // e.g., "member", "admin", "owner"
 }
 
-var lastUserGroupTableUpdate = time.Time{}
-
-func (*UserGroup) AfterUpdate(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*UserGroup) AfterCreate(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*UserGroup) AfterDelete(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func GetLastUserGroupUpdate() time.Time {
-	return lastUserGroupTableUpdate
-}
-
 func UpdateGroupByID(groupID uint, name, description string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var group Group

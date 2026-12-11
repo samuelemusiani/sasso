@@ -19,30 +19,6 @@ type SSHKey struct {
 	Global bool   `gorm:"default:false"`
 }
 
-var lastSSHKeyTableUpdate = time.Time{}
-
-func (*SSHKey) AfterUpdate(_ *gorm.DB) (err error) {
-	lastSSHKeyTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*SSHKey) AfterCreate(_ *gorm.DB) (err error) {
-	lastSSHKeyTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*SSHKey) AfterDelete(_ *gorm.DB) (err error) {
-	lastSSHKeyTableUpdate = time.Now()
-
-	return nil
-}
-
-func GetLastSSHKeyUpdate() time.Time {
-	return lastSSHKeyTableUpdate
-}
-
 func initSSHKeys() error {
 	err := db.AutoMigrate(&SSHKey{})
 	if err != nil {

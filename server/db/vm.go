@@ -348,24 +348,6 @@ func GetVMsWithStates(states []string) ([]VM, error) {
 	return vms, nil
 }
 
-func GetTimeOfLastCreatedVMWithStates(states []string) (time.Time, error) {
-	var vm VM
-
-	result := db.Where("status IN ?", states).
-		Order("created_at DESC").
-		Limit(1).
-		First(&vm)
-	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			return time.Time{}, nil // No VMs found with the specified states
-		}
-
-		return time.Time{}, fmt.Errorf("failed to get time of last created VM with states: %w", result.Error)
-	}
-
-	return vm.CreatedAt, nil
-}
-
 func GetAllActiveVMsWithUnknown() ([]VM, error) {
 	return GetVMsWithStates([]string{"running", "stopped", "paused", "unknown"})
 }
