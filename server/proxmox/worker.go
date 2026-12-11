@@ -1679,12 +1679,12 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Error("failed to regenerate cloud-init image on Proxmox VM", "error", err)
 		}
 
-		iface.LocalID = uint(firstEmptyIndex)
-		iface.Status = string(InterfaceStatusReady)
-
-		err = db.UpdateInterface(&iface)
-		if err != nil {
-			logger.Error("failed to update interface status to ready", "interface", iface, "err", err)
+		ok, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreCreating), map[string]any{
+			"local_id": firstEmptyIndex,
+			"status":   string(InterfaceStatusReady),
+		})
+		if err != nil || !ok {
+			logger.Error("failed to set interface to ready, it changed meanwhile or the update failed", "interface_id", iface.ID, "err", err)
 			removeCard()
 
 			continue
@@ -1809,8 +1809,8 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusConfiguring))
-		if err != nil {
+		ok, err := db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreConfiguring), map[string]any{"status": string(InterfaceStatusConfiguring)})
+		if err != nil || !ok {
 			logger.Error("failed to update interface status to configuring", "interface", iface, "err", err)
 
 			continue
@@ -1940,7 +1940,7 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Error("failed to regenerate cloud-init image on Proxmox VM", "error", err)
 		}
 
-		err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusReady))
+		_, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusConfiguring), map[string]any{"status": string(InterfaceStatusReady)})
 		if err != nil {
 			logger.Error("failed to update interface status to ready", "interface", iface, "err", err)
 
@@ -2425,7 +2425,7 @@ func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, 
 				return fmt.Errorf("failed to delete interface %d: %w", iface.ID, err)
 			}
 		default:
-			err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusPreCreating))
+			_, err = db.UpdateInterfaceIfStatus(iface.ID, iface.Status, map[string]any{"status": string(InterfaceStatusPreCreating)})
 			if err != nil {
 				return fmt.Errorf("failed to set interface %d to pre-creating: %w", iface.ID, err)
 			}

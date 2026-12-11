@@ -134,6 +134,18 @@ func DeleteInterface(id uint) error {
 		return ErrInvalidVMState
 	}
 
+	// A row that never got a card is deleted here: its LocalID names no card
+	deleted, err := db.DeleteInterfaceIfStatus(id, string(InterfaceStatusPreCreating))
+	if err != nil {
+		logger.Error("Failed to delete interface", "interfaceID", id, "error", err)
+
+		return err
+	}
+
+	if deleted {
+		return nil
+	}
+
 	err = db.UpdateInterfaceStatus(id, string(InterfaceStatusPreDeleting))
 	if err != nil {
 		logger.Error("Failed to set interface status to pre-deleting", "interfaceID", id, "error", err)
@@ -181,10 +193,14 @@ func UpdateInterface(iface *Interface) error {
 	dbIface.Gateway = iface.Gateway
 	dbIface.Status = string(InterfaceStatusPreConfiguring)
 
-	err = db.UpdateInterfaceIfNetStatus(dbIface, string(VNetStatusReady))
+	err = db.UpdateInterfaceIfNetStatus(dbIface, string(InterfaceStatusReady), string(VNetStatusReady))
 	if err != nil {
 		if errors.Is(err, db.ErrNetNotReady) || errors.Is(err, db.ErrNotFound) {
 			return ErrVNetNotReady
+		}
+
+		if errors.Is(err, db.ErrInterfaceStatusChanged) {
+			return ErrInvalidInterfaceState
 		}
 
 		logger.Error("Failed to update interface", "interfaceID", iface.ID, "error", err)

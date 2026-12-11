@@ -102,20 +102,52 @@ func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway 
 	return iface, nil
 }
 
-func UpdateInterfaceIfNetStatus(iface *Interface, netStatus string) error {
+func UpdateInterfaceIfNetStatus(iface *Interface, fromStatus, netStatus string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		err := checkNetStatusTransaction(tx, iface.VNetID, netStatus)
 		if err != nil {
 			return err
 		}
 
-		err = tx.Save(iface).Error
+		ok, err := updateInterfaceIfStatusTransaction(tx, iface.ID, fromStatus, map[string]any{
+			"v_net_id": iface.VNetID,
+			"vlan_tag": iface.VlanTag,
+			"ip_add":   iface.IPAdd,
+			"gateway":  iface.Gateway,
+			"status":   iface.Status,
+		})
 		if err != nil {
-			return fmt.Errorf("failed to update interface: %w", err)
+			return err
+		}
+
+		if !ok {
+			return ErrInterfaceStatusChanged
 		}
 
 		return nil
 	})
+}
+
+func UpdateInterfaceIfStatus(id uint, status string, values map[string]any) (bool, error) {
+	return updateInterfaceIfStatusTransaction(db, id, status, values)
+}
+
+func updateInterfaceIfStatusTransaction(tx *gorm.DB, id uint, status string, values map[string]any) (bool, error) {
+	result := tx.Model(&Interface{}).Where("id = ? AND status = ?", id, status).Updates(values)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update interface: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func DeleteInterfaceIfStatus(id uint, status string) (bool, error) {
+	result := db.Where("id = ? AND status = ?", id, status).Delete(&Interface{})
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to delete interface: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
 }
 
 func checkNetStatusTransaction(tx *gorm.DB, netID uint, status string) error {
@@ -126,14 +158,6 @@ func checkNetStatusTransaction(tx *gorm.DB, netID uint, status string) error {
 
 	if net.Status != status {
 		return ErrNetNotReady
-	}
-
-	return nil
-}
-
-func UpdateInterface(iface *Interface) error {
-	if err := db.Save(iface).Error; err != nil {
-		return fmt.Errorf("failed to update interface: %w", err)
 	}
 
 	return nil

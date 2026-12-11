@@ -25,14 +25,15 @@ var (
 	// Address block and prefix length for allocating new subnets
 	network config.Network
 
-	ErrNotFound              = errors.New("record not found")
-	ErrForbidden             = errors.New("forbidden")
-	ErrAlreadyExists         = errors.New("record already exists")
-	ErrInsufficientResources = errors.New("insufficient resources")
-	ErrResourcesInUse        = errors.New("resources are in use")
-	ErrNoSubnetAvailable     = errors.New("no subnet available")
-	ErrNoAddressAvailable    = errors.New("no address available")
-	ErrNetNotReady           = errors.New("net is not in the required status")
+	ErrNotFound               = errors.New("record not found")
+	ErrForbidden              = errors.New("forbidden")
+	ErrAlreadyExists          = errors.New("record already exists")
+	ErrInsufficientResources  = errors.New("insufficient resources")
+	ErrResourcesInUse         = errors.New("resources are in use")
+	ErrNoSubnetAvailable      = errors.New("no subnet available")
+	ErrNoAddressAvailable     = errors.New("no address available")
+	ErrNetNotReady            = errors.New("net is not in the required status")
+	ErrInterfaceStatusChanged = errors.New("interface status changed")
 )
 
 func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits, net config.Network) error {
