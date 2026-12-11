@@ -3,13 +3,17 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 	"samuelemusiani/sasso/server/db"
 )
+
+const ldapTimeout = 10 * time.Second
 
 type ldapAuthenticator struct {
 	ID         uint
@@ -26,12 +30,14 @@ type ldapAuthenticator struct {
 }
 
 func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err error) {
-	l, err := ldap.DialURL(a.URL)
+	l, err := ldap.DialURL(a.URL, ldap.DialWithDialer(&net.Dialer{Timeout: ldapTimeout}))
 	if err != nil {
 		logger.Error("Failed to connect to LDAP server", "url", a.URL, "error", err)
 
 		return nil, err
 	}
+
+	l.SetTimeout(ldapTimeout)
 
 	defer func() {
 		if closeErr := l.Close(); closeErr != nil && err == nil {
@@ -53,7 +59,7 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 
 	searchRequest := ldap.NewSearchRequest(
 		a.UserBaseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, 10, false,
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(ldapTimeout/time.Second), false,
 		lgQueryFilter, []string{"dn", a.MailAttribute, "memberOf"},
 		nil,
 	)
