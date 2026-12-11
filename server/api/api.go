@@ -11,6 +11,7 @@ import (
 	"mime"
 	"net"
 	"net/http"
+	"net/netip"
 	"path"
 	"strconv"
 	"time"
@@ -67,7 +68,7 @@ type Config struct {
 	Wireguard      config.Wireguard
 }
 
-func Init(apiLogger *slog.Logger, c Config) error {
+func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 	// Logger
 	logger = apiLogger
 
@@ -107,12 +108,16 @@ func Init(apiLogger *slog.Logger, c Config) error {
 	}
 
 	// Middleware
-	publicRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
+	if len(c.PublicServer.TrustedProxies) == 0 {
+		logger.Warn("public server has no trusted proxies: X-Forwarded-For is ignored and the TCP peer is the client IP, so behind a reverse proxy every client gets the proxy's address")
+	}
+
+	publicRouter.Use(clientIPMiddleware(c.PublicServer.TrustedProxies))
 	publicRouter.Use(middleware.Recoverer)
 	publicRouter.Use(middleware.CleanPath)
 	publicRouter.Use(middleware.RequestSize(maxBodyBytes))
 
-	privateRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
+	privateRouter.Use(clientIPMiddleware(c.PrivateServer.TrustedProxies))
 	privateRouter.Use(middleware.Recoverer)
 	privateRouter.Use(middleware.CleanPath)
 	privateRouter.Use(middleware.RequestSize(maxBodyBytes))
@@ -443,6 +448,16 @@ func frontHandler(uiFS fs.FS) http.HandlerFunc {
 	}
 }
 
+// clientIPMiddleware reads the client IP from X-Forwarded-For only when the
+// TCP peer is one of the trusted proxies, otherwise from the TCP peer
+func clientIPMiddleware(trustedProxies []string) func(http.Handler) http.Handler {
+	if len(trustedProxies) > 0 {
+		return middleware.ClientIPFromXFF(trustedProxies...)
+	}
+
+	return middleware.ClientIPFromRemoteAddr
+}
+
 func checkConfig(c Config) error {
 	if len(c.Key) == 0 {
 		return errors.New("api key cannot be empty")
@@ -480,6 +495,12 @@ func checkConfig(c Config) error {
 func checkServerConfig(name string, c config.Server) error {
 	if c.Bind == "" {
 		return fmt.Errorf("%s server bind address cannot be empty", name)
+	}
+
+	for _, p := range c.TrustedProxies {
+		if _, err := netip.ParsePrefix(p); err != nil {
+			return fmt.Errorf("%s server trusted proxy %q is not a valid CIDR prefix: %w", name, p, err)
+		}
 	}
 
 	return nil

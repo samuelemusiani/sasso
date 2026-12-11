@@ -23,6 +23,7 @@ type Server struct {
 	Bind            string        `toml:"bind"`
 	LogRequests     bool          `toml:"log_requests"`
 	ShutdownTimeout time.Duration `toml:"shutdown_timeout"`
+	TrustedProxies  []string      `toml:"trusted_proxies"`
 }
 
 type Database struct {
