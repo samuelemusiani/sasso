@@ -38,15 +38,6 @@ func initPortForwards() error {
 	return nil
 }
 
-func GetPortForwards() ([]PortForward, error) {
-	var pfs []PortForward
-	if err := db.Find(&pfs).Error; err != nil {
-		return nil, fmt.Errorf("failed to get all port forwards: %w", err)
-	}
-
-	return pfs, nil
-}
-
 func GetPortForwardsWithNames() ([]PortForward, error) {
 	var portForwards []PortForward
 

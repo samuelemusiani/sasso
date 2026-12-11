@@ -155,14 +155,6 @@ func DeleteInterfaceByID(id uint) error {
 	return nil
 }
 
-func DeleteInterface(iface *Interface) error {
-	if err := db.Delete(iface).Error; err != nil {
-		return fmt.Errorf("failed to delete interface: %w", err)
-	}
-
-	return nil
-}
-
 func DeleteAllInterfacesByVMID(vmID uint64) error {
 	if err := db.Where("vm_id = ?", vmID).Delete(&Interface{}).Error; err != nil {
 		return fmt.Errorf("failed to delete all interfaces by VM ID: %w", err)

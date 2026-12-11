@@ -62,19 +62,6 @@ func GetNetByID(id uint) (*Net, error) {
 	return &net, nil
 }
 
-func GetNetByName(name string) (*Net, error) {
-	var net Net
-	if err := db.Where("name = ?", name).First(&net).Error; err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
-
-		return nil, fmt.Errorf("failed to find network by name: %w", err)
-	}
-
-	return &net, nil
-}
-
 func GetRandomAvailableTagByZone(zone string, start, end uint32) (uint32, error) {
 	var tag int
 
@@ -150,15 +137,6 @@ func GetSubnetsFromGroupsWhereUserIsAdminOrOwner(userID uint) ([]string, error) 
 		Pluck("nets.subnet", &subnets).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get subnets from groups where user is admin or owner: %w", err)
-	}
-
-	return subnets, nil
-}
-
-func GetSubnetsByGroupID(groupID uint) ([]string, error) {
-	var subnets []string
-	if err := db.Model(&Net{}).Where("owner_id = ? AND owner_type = ? AND status = ?", groupID, "Group", "ready").Pluck("subnet", &subnets).Error; err != nil {
-		return nil, fmt.Errorf("failed to get subnets for group: %w", err)
 	}
 
 	return subnets, nil
@@ -385,28 +363,6 @@ func UpdateVNet(net *Net) error {
 	logger.Debug("Updated network", "netID", net.ID)
 
 	return nil
-}
-
-func UpdateVNetName(id uint, newName string) error {
-	err := db.Model(&Net{}).Where("id = ?", id).
-		UpdateColumn("name", newName).
-		Error
-	if err != nil {
-		return fmt.Errorf("failed to update VNet name: %w", err)
-	}
-
-	logger.Debug("Updated VNet name", "netID", id, "newName", newName)
-
-	return nil
-}
-
-func GetAllNets() ([]Net, error) {
-	var nets []Net
-	if err := db.Find(&nets).Error; err != nil {
-		return nil, fmt.Errorf("failed to get all VNets: %w", err)
-	}
-
-	return nets, nil
 }
 
 func GetVNetBySubnet(subnet string) (*Net, error) {

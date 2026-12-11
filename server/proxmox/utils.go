@@ -38,22 +38,6 @@ func EncodeBase62(num uint32) string {
 	return string(runes)
 }
 
-// DecodeBase62 decodes a base62 string into a uint32
-func DecodeBase62(s string) (uint32, error) {
-	var num uint32
-
-	for _, c := range s {
-		index := strings.IndexRune(base62Alphabet, c)
-		if index == -1 {
-			return 0, fmt.Errorf("invalid character: %c", c)
-		}
-
-		num = num*62 + uint32(index)
-	}
-
-	return num, nil
-}
-
 var (
 	ErrInvalidStorageString = errors.New("invalid storage string")
 )

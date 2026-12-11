@@ -595,17 +595,6 @@ func DoesUserBelongToGroup(userID, groupID uint) (bool, error) {
 	return count > 0, nil
 }
 
-func CountGroupMembers(groupID uint) (int64, error) {
-	var count int64
-
-	err := db.Model(&UserGroup{}).Where("group_id = ?", groupID).Count(&count).Error
-	if err != nil {
-		return 0, fmt.Errorf("failed to count group members: %w", err)
-	}
-
-	return count, nil
-}
-
 func CountGroupsOwnedByUserID(userID uint) (int64, error) {
 	var count int64
 

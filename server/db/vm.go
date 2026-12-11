@@ -366,10 +366,6 @@ func GetTimeOfLastCreatedVMWithStates(states []string) (time.Time, error) {
 	return vm.CreatedAt, nil
 }
 
-func GetAllActiveVMs() ([]VM, error) {
-	return GetVMsWithStates([]string{"running", "stopped", "paused"})
-}
-
 func GetAllActiveVMsWithUnknown() ([]VM, error) {
 	return GetVMsWithStates([]string{"running", "stopped", "paused", "unknown"})
 }
@@ -433,17 +429,6 @@ func CountVMsWithStates() ([]StatusCount, error) {
 	}
 
 	return counts, nil
-}
-
-func GetVMsWithLifetimesLessThan(t time.Time) ([]VM, error) {
-	var vms []VM
-
-	result := db.Where("life_time < ?", t).Find(&vms)
-	if result.Error != nil {
-		return nil, fmt.Errorf("failed to get VMs with lifetimes less than: %w", result.Error)
-	}
-
-	return vms, nil
 }
 
 func GetVMsWithLifetimesLessThanAndStatusIN(t time.Time, states []string) ([]VM, error) {
