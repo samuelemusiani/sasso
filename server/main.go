@@ -173,14 +173,10 @@ func main() { //nolint:maintidx
 	}
 
 	// Notifications
-	if c.Notifications.Enabled {
-		notifyLogger := slog.With("module", "notify")
-
-		err = notify.Init(notifyLogger, c.Notifications)
-		if err != nil {
-			slog.Error("Failed to initialize notifications module", "error", err)
-			os.Exit(1)
-		}
+	err = notify.Init(slog.With("module", "notify"), c.Notifications)
+	if err != nil {
+		slog.Error("Failed to initialize notifications module", "error", err)
+		os.Exit(1)
 	}
 
 	// API
@@ -220,9 +216,12 @@ func main() { //nolint:maintidx
 	waitGroup.Go(func() {
 		proxmox.Worker(ctx)
 	})
-	waitGroup.Go(func() {
-		notify.Worker(ctx)
-	})
+
+	if c.Notifications.Enabled {
+		waitGroup.Go(func() {
+			notify.Worker(ctx)
+		})
+	}
 
 	apiChannelError := api.ListenAndServe()
 
