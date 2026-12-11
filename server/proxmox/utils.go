@@ -246,11 +246,17 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) (b
 		return waitForProxmoxTaskCompletion(parentCtx, t)
 	}
 
-	if !isSuccessful {
-		return false, errors.New("task failed")
+	if isSuccessful {
+		return true, nil
 	}
 
-	return true, nil
+	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
+		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
+
+		return true, nil
+	}
+
+	return false, fmt.Errorf("task failed: %s", t.ExitStatus)
 }
 
 func getProxmoxCluster(parentCtx context.Context, client *proxmox.Client) (*proxmox.Cluster, error) {
