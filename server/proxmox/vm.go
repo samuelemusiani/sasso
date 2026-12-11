@@ -816,6 +816,10 @@ func verifyVMTemplate(ctx context.Context, templateName string, node *goprox.Nod
 		return fmt.Errorf("template must not have network cards. vmid = %d", template.VMID)
 	}
 
+	if vm.VirtualMachineConfig.SSHKeys != "" {
+		return fmt.Errorf("template must not have SSH keys. vmid = %d", template.VMID)
+	}
+
 	s, ok := vm.VirtualMachineConfig.SCSIs["scsi0"]
 	if ok {
 		size, err := getSizeFromStorageString(s)

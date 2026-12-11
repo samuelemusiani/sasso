@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"regexp"
 	"strconv"
 	"strings"
 
@@ -12,6 +13,30 @@ import (
 	"samuelemusiani/sasso/server/db"
 	"samuelemusiani/sasso/server/notify"
 )
+
+var sshKeyCommentRegex = regexp.MustCompile(`^[A-Za-z0-9 @._+=-]{0,100}$`)
+
+func canonicalSSHKey(key string) (string, error) {
+	if len(key) > 8192 || strings.ContainsAny(key, "\r\n") {
+		return "", errors.New("invalid SSH key")
+	}
+
+	pub, comment, options, rest, err := ssh.ParseAuthorizedKey([]byte(key))
+	if err != nil {
+		return "", err
+	}
+
+	if len(options) > 0 || len(rest) > 0 || !sshKeyCommentRegex.MatchString(comment) {
+		return "", errors.New("invalid SSH key")
+	}
+
+	canon := strings.TrimSpace(string(ssh.MarshalAuthorizedKey(pub)))
+	if comment != "" {
+		canon += " " + comment
+	}
+
+	return canon, nil
+}
 
 func getSSHKeys(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
@@ -75,14 +100,14 @@ func addSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, _, _, _, err := ssh.ParseAuthorizedKey([]byte(req.Key))
+	canonKey, err := canonicalSSHKey(req.Key)
 	if err != nil {
 		http.Error(w, "Invalid SSH key format", http.StatusBadRequest)
 
 		return
 	}
 
-	key, err := db.CreateSSHKey(req.Name, req.Key, userID)
+	key, err := db.CreateSSHKey(req.Name, canonKey, userID)
 	if err != nil {
 		if errors.Is(err, db.ErrAlreadyExists) {
 			http.Error(w, "SSH key already exists", http.StatusConflict)
@@ -183,14 +208,14 @@ func addGlobalSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, _, _, _, err := ssh.ParseAuthorizedKey([]byte(req.Key))
+	canonKey, err := canonicalSSHKey(req.Key)
 	if err != nil {
 		http.Error(w, "Invalid SSH key format", http.StatusBadRequest)
 
 		return
 	}
 
-	key, err := db.CreateGlobalSSHKey(req.Name, req.Key)
+	key, err := db.CreateGlobalSSHKey(req.Name, canonKey)
 	if err != nil {
 		if errors.Is(err, db.ErrAlreadyExists) {
 			http.Error(w, "Global SSH key already exists", http.StatusConflict)

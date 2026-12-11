@@ -2696,12 +2696,15 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 			Name:  "sshkeys",
 			Value: cloudInitKeys,
 		}
+		if cloudInitKeys == "" {
+			sshOption = gprox.VirtualMachineOption{Name: "delete", Value: "sshkeys"}
+		}
 
 		isSuccessful, err := configureVM(parentCtx, vm, sshOption)
 		if err != nil {
 			logger.Error("failed to set ssh keys on VM", "vmid", v.ID, "err", err)
 
-			return
+			continue
 		}
 
 		logger.Debug("Task finished", "isSuccessful", isSuccessful)
