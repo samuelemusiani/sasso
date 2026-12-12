@@ -277,9 +277,9 @@ func allocateSubnetTransaction(tx *gorm.DB, net *Net) error {
 	return ErrNoSubnetAvailable
 }
 
-func GetVNetsWithStatus(status string) ([]Net, error) {
+func GetVNetsWithStatus(statuses ...string) ([]Net, error) {
 	var nets []Net
-	if err := db.Where("status = ?", status).Find(&nets).Error; err != nil {
+	if err := db.Where("status IN ?", statuses).Find(&nets).Error; err != nil {
 		return nil, fmt.Errorf("failed to get VNets with status: %w", err)
 	}
 

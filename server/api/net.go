@@ -333,8 +333,13 @@ func checkIfIPInUse(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// internalListNets returns every net whose VNet exists or may exist in
+// Proxmox, so the router keeps its gateway and the VPN its access while the
+// net is reconfigured, deleted or unknown.
 func internalListNets(w http.ResponseWriter, _ *http.Request) {
-	nets, err := db.GetVNetsWithStatus(string(proxmox.VNetStatusReady))
+	nets, err := db.GetVNetsWithStatus(string(proxmox.VNetStatusReady), string(proxmox.VNetStatusReconfiguring),
+		string(proxmox.VNetStatusCreating), string(proxmox.VNetStatusPreDeleting), string(proxmox.VNetStatusDeleting),
+		string(proxmox.VNetStatusUnknown))
 	if err != nil {
 		slog.Error("Failed to get all nets", "err", err)
 		http.Error(w, "Failed to get networks", http.StatusInternalServerError)
