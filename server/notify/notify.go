@@ -464,9 +464,16 @@ If the status is "unknown" please contact an administrator.
 }
 
 func SendGlobalSSHKeysChangeNotification() error {
-	s, err := db.GetSettingsByUserID(0)
+	admin, err := db.GetLocalAdmin()
 	if err != nil {
-		logger.Error("Failed to get user settings for global SSH keys change notification", "userID", 0, "error", err)
+		logger.Error("Failed to get local admin for global SSH keys change notification", "error", err)
+
+		return err
+	}
+
+	s, err := db.GetSettingsByUserID(admin.ID)
+	if err != nil {
+		logger.Error("Failed to get user settings for global SSH keys change notification", "userID", admin.ID, "error", err)
 
 		return err
 	}

@@ -47,7 +47,7 @@ func initSettings() error {
 
 func GetSettingsByUserID(userID uint) (*Setting, error) {
 	var setting Setting
-	if err := db.Where(&Setting{UserID: userID}).First(&setting).Error; err != nil {
+	if err := db.Where("user_id = ?", userID).First(&setting).Error; err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
 		}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -427,6 +428,12 @@ func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 	)
 
 	splits := strings.Split(req.Username, "@")
+	if len(splits) > 2 || slices.Contains(splits, "") {
+		http.Error(w, "Invalid username", http.StatusBadRequest)
+
+		return
+	}
+
 	if len(splits) < 2 {
 		// The realm was not specified, we query the inviter's realm
 		user, err := db.GetUserByID(userID)

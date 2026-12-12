@@ -60,7 +60,7 @@ func CreateSSHKey(name string, key string, userID uint) (*SSHKey, error) {
 	err := db.Transaction(func(tx *gorm.DB) error {
 		// We allow to add the same key for personal and global, but not to add
 		// the same key twice for the same user in the same scope (personal or global)
-		err := tx.Where(&SSHKey{Key: key, UserID: userID, Global: false}).
+		err := tx.Where("key = ? AND user_id = ? AND global = ?", key, userID, false).
 			First(&SSHKey{}).Error
 		if err == nil {
 			return ErrAlreadyExists

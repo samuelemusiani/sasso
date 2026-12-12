@@ -171,7 +171,7 @@ func UpdateAdminPassword(password string) error {
 func GetUserByUsernameAndRealmID(username string, realmID uint) (User, error) {
 	var user User
 
-	result := db.Where(&User{Username: username, RealmID: realmID}).First(&user)
+	result := db.Where("username = ? AND realm_id = ?", username, realmID).First(&user)
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return User{}, ErrNotFound
