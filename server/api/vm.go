@@ -79,11 +79,13 @@ func newVM(w http.ResponseWriter, r *http.Request) {
 		ownerType = proxmox.OwnerTypeGroup
 	}
 
-	vm, err := proxmox.NewVM(ownerType, ownerID, userID, newVMRequest)
+	vm, err := proxmox.NewVM(r.Context(), ownerType, ownerID, userID, newVMRequest)
 	if err != nil {
 		switch {
 		case errors.Is(err, proxmox.ErrInsufficientResources):
 			http.Error(w, "Insufficient resources", http.StatusConflict)
+		case errors.Is(err, proxmox.ErrVMIDInUse):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, proxmox.ErrInvalidVMParam):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrNotFound):

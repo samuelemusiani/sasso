@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"math"
 	"regexp"
 	"slices"
@@ -39,6 +40,7 @@ var (
 	ErrVMNotFound     = errors.New("VM not found")
 	ErrInvalidVMState = errors.New("invalid VM state for this action")
 	ErrInvalidVMParam = errors.New("invalid VM parameter")
+	ErrVMIDInUse      = errors.New("the ID of the new VM is already used in Proxmox")
 
 	vmNameRegex = regexp.MustCompile(`^[a-zA-Z0-9]+(\.[a-zA-Z0-9]+|-[a-zA-Z0-9]+)*$`)
 
@@ -246,7 +248,7 @@ func generateFullVMID(ownerType OwnerType, ownerID uint, vmOwnerID uint) (uint64
 // req contains the parameters for the new VM.
 //
 // If ownerType is OwnerTypeUser, ownerID and userID must be the same.
-func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*VM, error) {
+func NewVM(ctx context.Context, ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*VM, error) {
 	if ownerType == OwnerTypeUser && ownerID != userID {
 		panic("ownerID and userID must be the same for OwnerTypeUser in NewVM")
 	}
@@ -379,6 +381,10 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 	if err != nil {
 		l.Error("Failed to generate full VM ID", "error", err)
 
+		return nil, err
+	}
+
+	if err := checkVMIDFreeInProxmox(ctx, l, vmid); err != nil {
 		return nil, err
 	}
 
@@ -806,6 +812,33 @@ func TestEndpointClone(ctx context.Context) {
 			template.Ready = true
 		}
 	}
+}
+
+// checkVMIDFreeInProxmox refuses an ID used by a VM left in Proxmox without
+// a row: the worker would not clone onto it, so the user is told now whom to
+// ask. If Proxmox cannot be asked, the worker's check still holds.
+func checkVMIDFreeInProxmox(ctx context.Context, l *slog.Logger, vmid uint64) error {
+	cluster, err := getProxmoxCluster(ctx, client)
+	if err != nil {
+		l.Warn("Failed to check whether the new VM ID is used in Proxmox", "vmid", vmid, "error", err)
+
+		return nil
+	}
+
+	resources, err := getProxmoxResources(ctx, cluster, "vm")
+	if err != nil {
+		l.Warn("Failed to check whether the new VM ID is used in Proxmox", "vmid", vmid, "error", err)
+
+		return nil
+	}
+
+	if slices.ContainsFunc(resources, func(r *goprox.ClusterResource) bool { return r.VMID == vmid }) {
+		l.Error("New VM ID already used in Proxmox by a VM without a row", "vmid", vmid)
+
+		return fmt.Errorf("%w: VM ID %d. Please contact an administrator, who must remove that VM from Proxmox before you can create a new VM", ErrVMIDInUse, vmid)
+	}
+
+	return nil
 }
 
 func verifyVMTemplate(ctx context.Context, templateName string, node *goprox.Node) error {
