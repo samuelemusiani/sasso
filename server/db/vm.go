@@ -51,7 +51,7 @@ func initVMs() error {
 func GetVMsByUserID(userID uint) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{OwnerID: userID, OwnerType: "User"}).Find(&vms)
+	result := db.Where("owner_id = ? AND owner_type = ?", userID, "User").Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs by user ID: %w", result.Error)
 	}
@@ -62,7 +62,7 @@ func GetVMsByUserID(userID uint) ([]VM, error) {
 func GetVMsByGroupID(groupID uint) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{OwnerID: groupID, OwnerType: "Group"}).Find(&vms)
+	result := db.Where("owner_id = ? AND owner_type = ?", groupID, "Group").Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs by group ID: %w", result.Error)
 	}
@@ -82,7 +82,7 @@ func ExistsVMWithGroupIDAndName(groupID uint, name string) (bool, error) {
 func existsVMWithOwnerIDAndName(ownerID uint, ownerType, name string) (bool, error) {
 	var count int64
 
-	result := db.Model(&VM{}).Where(&VM{OwnerID: ownerID, OwnerType: ownerType, Name: name}).
+	result := db.Model(&VM{}).Where("owner_id = ? AND owner_type = ? AND name = ?", ownerID, ownerType, name).
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check existence of VM by owner ID and name: %w", result.Error)
@@ -314,7 +314,7 @@ func GetVMByGroupIDAndVMID(groupID uint, vmID uint64) (*VM, error) {
 func getVMByOwnerIDAndVMID(ownerID uint, ownerType string, vmID uint64) (*VM, error) {
 	var vm VM
 
-	result := db.Where(&VM{OwnerID: ownerID, OwnerType: ownerType, ID: vmID}).First(&vm)
+	result := db.Where("owner_id = ? AND owner_type = ? AND id = ?", ownerID, ownerType, vmID).First(&vm)
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -329,7 +329,7 @@ func getVMByOwnerIDAndVMID(ownerID uint, ownerType string, vmID uint64) (*VM, er
 func GetVMsWithStatus(status string) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{Status: status}).Find(&vms)
+	result := db.Where("status = ?", status).Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs with status: %w", result.Error)
 	}
@@ -365,7 +365,7 @@ func getVMResourcesByOwner(ownerID uint, ownerType string) (Resources, error) {
 
 	err := db.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType}).Scan(&result).Error
+		Where("owner_id = ? AND owner_type = ?", ownerID, ownerType).Scan(&result).Error
 	if err != nil {
 		return Resources{}, fmt.Errorf("failed to get VM resources by owner: %w", err)
 	}
@@ -386,7 +386,7 @@ func getResourcesActiveVMsByOwner(ownerID uint, ownerType string) (Resources, er
 
 	err := db.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType, Status: "running"}).Scan(&result).Error
+		Where("owner_id = ? AND owner_type = ? AND status = ?", ownerID, ownerType, "running").Scan(&result).Error
 	if err != nil {
 		return Resources{}, fmt.Errorf("failed to get resources of active VMs by owner: %w", err)
 	}
@@ -483,7 +483,7 @@ func getAllVMsIDsByOwner(ownerID uint, ownerType string) ([]uint, error) {
 	var ids []uint
 
 	err := db.Model(&VM{}).
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType}).
+		Where("owner_id = ? AND owner_type = ?", ownerID, ownerType).
 		Pluck("id", &ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get all VM IDs by owner: %w", err)
@@ -541,7 +541,7 @@ func GetVMExpirationNotifications(vmID uint64, lifeTime time.Time) ([]VMExpirati
 func CountGroupVMs(groupID uint) (int64, error) {
 	var count int64
 
-	result := db.Model(&VM{}).Where(&VM{OwnerID: groupID, OwnerType: "Group"}).Count(&count)
+	result := db.Model(&VM{}).Where("owner_id = ? AND owner_type = ?", groupID, "Group").Count(&count)
 	if result.Error != nil {
 		return 0, fmt.Errorf("failed to count group VMs: %w", result.Error)
 	}

@@ -101,7 +101,7 @@ func UpdateBackupRequestStatus(id uint, status string) error {
 func GetBackupRequestWithStatusAndType(status, t string) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	result := db.Where(&BackupRequest{Status: status, Type: t}).Find(&backupRequests)
+	result := db.Where("status = ? AND type = ?", status, t).Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by status and type: %w", result.Error)
 	}
@@ -128,16 +128,16 @@ func GetBackupRequestsByGroupID(groupID uint, status string, vmid uint) ([]Backu
 func getBackupRequestsByOwnerID(ownerID uint, ownerType, status string, vmid uint) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	searchCriteria := &BackupRequest{OwnerID: ownerID, OwnerType: ownerType}
+	q := db.Where("owner_id = ? AND owner_type = ?", ownerID, ownerType)
 	if status != "" {
-		searchCriteria.Status = status
+		q = q.Where("status = ?", status)
 	}
 
 	if vmid != 0 {
-		searchCriteria.VMID = vmid
+		q = q.Where("vm_id = ?", vmid)
 	}
 
-	result := db.Where(&searchCriteria).Find(&backupRequests)
+	result := q.Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by owner ID: %w", result.Error)
 	}
@@ -174,7 +174,7 @@ func IsAPendingBackupRequestWithVolid(vmID uint, volid string) (bool, error) {
 func GetBackupRequestsByVMIDStatusAndType(vmID uint, status, t string) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	result := db.Where(&BackupRequest{VMID: vmID, Status: status, Type: t}).Find(&backupRequests)
+	result := db.Where("vm_id = ? AND status = ? AND type = ?", vmID, status, t).Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by VM ID, status and type: %w", result.Error)
 	}

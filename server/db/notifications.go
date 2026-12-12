@@ -35,7 +35,7 @@ func initNotifications() error {
 
 func GetPendingNotifications() ([]Notification, error) {
 	var notifs []Notification
-	if err := db.Where(&Notification{Status: "pending"}).Find(&notifs).Error; err != nil {
+	if err := db.Where("status = ?", "pending").Find(&notifs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get pending notifications: %w", err)
 	}
 
