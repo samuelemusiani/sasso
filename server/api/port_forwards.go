@@ -153,6 +153,8 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 		if subnet.Contains(addr) && !addr.GetAddress().Equal(subnet.GetAddress().GetLower()) {
 			foundPersonal = true
 			foundSubnet = s
+
+			break
 		}
 	}
 
@@ -169,6 +171,8 @@ func addPortForward(w http.ResponseWriter, r *http.Request) {
 			if subnet.Contains(addr) && !addr.GetAddress().Equal(subnet.GetAddress().GetLower()) {
 				foundGroup = true
 				foundSubnet = s
+
+				break
 			}
 		}
 	}

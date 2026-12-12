@@ -3,6 +3,7 @@ package db
 import (
 	"errors"
 	"fmt"
+	"slices"
 
 	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"gorm.io/gorm"
@@ -295,11 +296,15 @@ func UpdateVNetStatus(id uint, status string) error {
 	return nil
 }
 
-func UpdateVNetStatusIfNoInterfaces(id uint, status string) error {
+func UpdateVNetStatusIfNoInterfaces(id uint, fromStatuses []string, status string) error {
 	err := db.Transaction(func(tx *gorm.DB) error {
-		_, err := lockNetTransaction(tx, id)
+		net, err := lockNetTransaction(tx, id)
 		if err != nil {
 			return err
+		}
+
+		if !slices.Contains(fromStatuses, net.Status) {
+			return ErrNetNotReady
 		}
 
 		var count int64
@@ -355,14 +360,13 @@ func DeleteNetByID(id uint) error {
 	return nil
 }
 
-func UpdateVNet(net *Net) error {
-	if err := db.Save(net).Error; err != nil {
-		return fmt.Errorf("failed to update network: %w", err)
+func UpdateVNetIfStatus(id uint, status string, values map[string]any) (bool, error) {
+	result := db.Model(&Net{}).Where("id = ? AND status = ?", id, status).Updates(values)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update network: %w", result.Error)
 	}
 
-	logger.Debug("Updated network", "netID", net.ID)
-
-	return nil
+	return result.RowsAffected == 1, nil
 }
 
 func GetVNetBySubnet(subnet string) (*Net, error) {

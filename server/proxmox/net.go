@@ -263,8 +263,12 @@ func DeleteNet(userID uint, netID uint) error {
 		return ErrVNetNotFound
 	}
 
-	err = db.UpdateVNetStatusIfNoInterfaces(netID, string(VNetStatusPreDeleting))
+	err = db.UpdateVNetStatusIfNoInterfaces(netID, []string{string(VNetStatusReady), string(VNetStatusUnknown)}, string(VNetStatusPreDeleting))
 	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) {
+			return ErrVNetNotReady
+		}
+
 		if errors.Is(err, db.ErrResourcesInUse) {
 			logger.Error("Cannot delete net with active interfaces", "ownerID", userID, "netID", netID)
 
@@ -344,19 +348,21 @@ func UpdateNet(userID, vnetID uint, name string, vlanware bool) error {
 		return ErrVNetNameExists
 	}
 
-	changed := false
+	if net.Status != string(VNetStatusReady) {
+		return ErrVNetNotReady
+	}
+
+	values := map[string]any{}
 
 	if name != "" {
-		net.Alias = name
-		changed = true
+		values["alias"] = name
 	}
 
 	if net.VlanAware != vlanware {
 		// If vlanaware is changed, we need to set the status to reconfiguring
 		// so that the worker will apply the change
-		net.Status = string(VNetStatusReconfiguring)
-		net.VlanAware = vlanware
-		changed = true
+		values["status"] = string(VNetStatusReconfiguring)
+		values["vlan_aware"] = vlanware
 	}
 
 	if !vlanware {
@@ -372,14 +378,19 @@ func UpdateNet(userID, vnetID uint, name string, vlanware bool) error {
 		}
 	}
 
-	if !changed {
+	if len(values) == 0 {
 		return nil
 	}
 
-	if err := db.UpdateVNet(net); err != nil {
+	updated, err := db.UpdateVNetIfStatus(vnetID, string(VNetStatusReady), values)
+	if err != nil {
 		logger.Error("Failed to update net", "userID", userID, "vnetID", vnetID, "error", err)
 
 		return err
+	}
+
+	if !updated {
+		return ErrVNetNotReady
 	}
 
 	return nil

@@ -186,6 +186,8 @@ func deleteNet(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrPermissionDenied):
 			http.Error(w, "Permission denied", http.StatusForbidden)
+		case errors.Is(err, proxmox.ErrVNetNotReady):
+			http.Error(w, "Net can be deleted only when ready or unknown", http.StatusConflict)
 		default:
 			http.Error(w, "Failed to delete net", http.StatusInternalServerError)
 		}
@@ -224,6 +226,8 @@ func updateNet(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrPermissionDenied):
 			http.Error(w, "Permission denied", http.StatusForbidden)
+		case errors.Is(err, proxmox.ErrVNetNotReady):
+			http.Error(w, "Net can be updated only when ready", http.StatusConflict)
 		default:
 			http.Error(w, "Failed to update net", http.StatusInternalServerError)
 		}
@@ -286,12 +290,6 @@ func checkIfIPInUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !vnet.VlanAware && req.VlanTag != 0 {
-		http.Error(w, "VLAN tag must be 0 for non-VLAN-aware VNets", http.StatusBadRequest)
-
-		return
-	}
-
 	userID := mustGetUserIDFromContext(r)
 	if vnet.OwnerType == "User" && vnet.OwnerID != userID {
 		http.Error(w, "VNet does not belong to the user", http.StatusForbidden)
@@ -311,6 +309,12 @@ func checkIfIPInUse(w http.ResponseWriter, r *http.Request) {
 
 			return
 		}
+	}
+
+	if !vnet.VlanAware && req.VlanTag != 0 {
+		http.Error(w, "VLAN tag must be 0 for non-VLAN-aware VNets", http.StatusBadRequest)
+
+		return
 	}
 
 	used, err := db.ExistsIPInVNetWithVlanTag(req.VNetID, req.VlanTag, req.IP)

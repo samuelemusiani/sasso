@@ -767,6 +767,17 @@ func SetGroupResourcesByUserID(groupID, userID uint, newResources ResourcesWithN
 			return nil
 		}
 
+		var members int64
+
+		err = tx.Model(&UserGroup{}).Where("user_id = ? AND group_id = ?", userID, groupID).Count(&members).Error
+		if err != nil {
+			return fmt.Errorf("failed to check group membership: %w", err)
+		}
+
+		if members == 0 {
+			return ErrNotFound
+		}
+
 		var currentResources GroupResource
 
 		err = tx.Where("group_id = ? AND user_id = ?", groupID, userID).First(&currentResources).Error
