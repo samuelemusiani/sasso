@@ -7,6 +7,7 @@ import (
 
 	"golang.org/x/crypto/bcrypt"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type UserRole string
@@ -248,29 +249,55 @@ func UpdateUserEmailAndRole(user *User) error {
 	return nil
 }
 
+// UpdateUserLimits sets the allowance of a user. The max_* columns hold the
+// allowance minus what the user has donated to groups, so the current
+// donations are subtracted here; ErrInsufficientResources if the allowance is
+// below them. The local admin's group resources are gifts, not donations.
 func UpdateUserLimits(userID uint, maxCores uint, maxRAM uint, maxDisk uint, maxNets uint) error {
-	var user User
-	if err := db.First(&user, userID).Error; err != nil {
+	return db.Transaction(func(tx *gorm.DB) error {
+		// The row lock orders this with the donation and refund updates of
+		// the same user, which change max_* relative to the current value
+		err := tx.Clauses(clause.Locking{Strength: clause.LockingStrengthUpdate}).First(&User{}, userID).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return ErrNotFound
+		} else if err != nil {
+			return fmt.Errorf("failed to find user by ID: %w", err)
 		}
 
-		return fmt.Errorf("failed to find user by ID: %w", err)
-	}
+		adminID, err := getAdminIDTransaction(tx)
+		if err != nil {
+			return fmt.Errorf("failed to get admin user ID: %w", err)
+		}
 
-	result := db.Model(&user).
-		Select("max_cores", "max_ram", "max_disk", "max_nets").
-		Updates(&User{
-			MaxCores: maxCores,
-			MaxRAM:   maxRAM,
-			MaxDisk:  maxDisk,
-			MaxNets:  maxNets,
-		})
-	if result.Error != nil {
-		return fmt.Errorf("failed to update user limits: %w", result.Error)
-	}
+		var donated ResourcesWithNets
 
-	return nil
+		if userID != adminID {
+			err = tx.Model(&GroupResource{}).
+				Where("user_id = ?", userID).
+				Select("COALESCE(SUM(cores), 0) as cores, COALESCE(SUM(ram), 0) as ram, COALESCE(SUM(disk), 0) as disk, COALESCE(SUM(nets), 0) as nets").
+				Scan(&donated).Error
+			if err != nil {
+				return fmt.Errorf("failed to get user donations: %w", err)
+			}
+		}
+
+		if maxCores < donated.Cores || maxRAM < donated.RAM || maxDisk < donated.Disk || maxNets < donated.Nets {
+			return ErrInsufficientResources
+		}
+
+		err = tx.Model(&User{}).Where("id = ?", userID).
+			UpdateColumns(map[string]any{
+				"max_cores": maxCores - donated.Cores,
+				"max_ram":   maxRAM - donated.RAM,
+				"max_disk":  maxDisk - donated.Disk,
+				"max_nets":  maxNets - donated.Nets,
+			}).Error
+		if err != nil {
+			return fmt.Errorf("failed to update user limits: %w", err)
+		}
+
+		return nil
+	})
 }
 
 func GetAllUserEmails() ([]string, error) {

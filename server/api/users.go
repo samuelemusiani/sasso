@@ -36,6 +36,13 @@ type returnUser struct {
 	MaxRAM   uint        `json:"max_ram,omitempty"`   //exhaustruct:optional
 	MaxDisk  uint        `json:"max_disk,omitempty"`  //exhaustruct:optional
 	MaxNets  uint        `json:"max_nets,omitempty"`  //exhaustruct:optional
+
+	// Admin user view: max_* above is the allowance, these are the parts of
+	// it donated to groups
+	DonatedCores uint `json:"donated_cores,omitempty"` //exhaustruct:optional
+	DonatedRAM   uint `json:"donated_ram,omitempty"`   //exhaustruct:optional
+	DonatedDisk  uint `json:"donated_disk,omitempty"`  //exhaustruct:optional
+	DonatedNets  uint `json:"donated_nets,omitempty"`  //exhaustruct:optional
 }
 
 var loginUsernameRegex = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
@@ -278,16 +285,32 @@ func getUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The local admin's group resources are gifts, not donations
+	var donated db.ResourcesWithNets
+	if realm.Name != "Local" || user.Username != "admin" {
+		donated, err = db.GetUserGroupResourcesByUserID(user.ID)
+		if err != nil {
+			logger.Error("failed to get user donations", "error", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+
+			return
+		}
+	}
+
 	returnUser := returnUser{
-		ID:       user.ID,
-		Username: user.Username,
-		Email:    user.Email,
-		Realm:    realm.Name,
-		Role:     user.Role,
-		MaxCores: user.MaxCores,
-		MaxRAM:   user.MaxRAM,
-		MaxDisk:  user.MaxDisk,
-		MaxNets:  user.MaxNets,
+		ID:           user.ID,
+		Username:     user.Username,
+		Email:        user.Email,
+		Realm:        realm.Name,
+		Role:         user.Role,
+		MaxCores:     user.MaxCores + donated.Cores,
+		MaxRAM:       user.MaxRAM + donated.RAM,
+		MaxDisk:      user.MaxDisk + donated.Disk,
+		MaxNets:      user.MaxNets + donated.Nets,
+		DonatedCores: donated.Cores,
+		DonatedRAM:   donated.RAM,
+		DonatedDisk:  donated.Disk,
+		DonatedNets:  donated.Nets,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -321,7 +344,18 @@ func updateUserLimits(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	defer m.Unlock()
 
-	if err := db.UpdateUserLimits(req.UserID, req.MaxCores, req.MaxRAM, req.MaxDisk, req.MaxNets); err != nil {
+	err := db.UpdateUserLimits(req.UserID, req.MaxCores, req.MaxRAM, req.MaxDisk, req.MaxNets)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		http.Error(w, "User not found", http.StatusNotFound)
+
+		return
+	case errors.Is(err, db.ErrInsufficientResources):
+		http.Error(w, "Limits are below what the user has donated to groups", http.StatusConflict)
+
+		return
+	case err != nil:
+		logger.Error("failed to update user limits", "userID", req.UserID, "error", err)
 		http.Error(w, "Failed to update user limits", http.StatusInternalServerError)
 
 		return

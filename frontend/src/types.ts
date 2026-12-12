@@ -24,6 +24,10 @@ export interface User {
   max_ram?: number
   max_disk?: number
   max_nets?: number
+  donated_cores?: number
+  donated_ram?: number
+  donated_disk?: number
+  donated_nets?: number
 }
 
 export interface Realm {
