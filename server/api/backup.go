@@ -357,7 +357,14 @@ func getBackupRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if mustGetVMFromContext(r).OwnerType == "Group" {
+	vm := mustGetVMFromContext(r)
+	if bkr.VMID != uint(vm.ID) {
+		http.Error(w, "Backup request not found", http.StatusNotFound)
+
+		return
+	}
+
+	if vm.OwnerType == "Group" {
 		if bkr.OwnerType != "Group" || bkr.OwnerID != mustGetGroupIDFromContext(r) {
 			http.Error(w, "Backup request not found", http.StatusNotFound)
 
