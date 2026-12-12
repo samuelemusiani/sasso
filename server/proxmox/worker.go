@@ -225,6 +225,8 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
+	created := make([]db.Net, 0, len(vnets))
+
 	for _, v := range vnets {
 		options := &gprox.VNetOptions{
 			Name:      v.Name,
@@ -244,12 +246,16 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
+		created = append(created, v)
+
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusCreating))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusCreating, "err", err)
-
-			continue
 		}
+	}
+
+	if len(created) == 0 {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -272,8 +278,8 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 	if !isSuccessful {
 		logger.Error("failed to apply SDN changes in Proxmox")
-		// Set all VNets status to 'unknown'
-		for _, v := range vnets {
+
+		for _, v := range created {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
@@ -285,7 +291,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 	logger.Debug("SDN changes applied successfully")
 
-	for _, v := range vnets {
+	for _, v := range created {
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
