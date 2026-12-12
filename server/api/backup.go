@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"samuelemusiani/sasso/server/db"
 	"samuelemusiani/sasso/server/proxmox"
 )
 
@@ -51,12 +52,6 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
 	vm := mustGetVMFromContext(r)
 
-	if vm.LifeTime.Before(time.Now()) {
-		http.Error(w, "Cannot restore backup in expired VM", http.StatusConflict)
-
-		return
-	}
-
 	m := getVMMutex(uint(vm.ID))
 
 	m.Lock()
@@ -76,7 +71,22 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 		groupID = &tmp
 	}
 
-	if vm.Status != string(proxmox.VMStatusStopped) {
+	// The VM in the context was read before the lock
+	current, err := db.GetVMByID(vm.ID)
+	if err != nil {
+		logger.Error("Failed to read VM for restore", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to restore backup", http.StatusInternalServerError)
+
+		return
+	}
+
+	if current.LifeTime.Before(time.Now()) {
+		http.Error(w, "Cannot restore backup in expired VM", http.StatusConflict)
+
+		return
+	}
+
+	if current.Status != string(proxmox.VMStatusStopped) {
 		http.Error(w, "VM must be stopped to restore a backup", http.StatusBadRequest)
 
 		return
@@ -394,6 +404,12 @@ type protectBackupRequest struct {
 func protectBackup(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
 	vm := mustGetVMFromContext(r)
+
+	if vm.LifeTime.Before(time.Now()) {
+		http.Error(w, "Cannot protect backup in expired VM", http.StatusConflict)
+
+		return
+	}
 
 	if vm.OwnerType == "Group" {
 		role := mustGetUserRoleInGroupFromContext(r)

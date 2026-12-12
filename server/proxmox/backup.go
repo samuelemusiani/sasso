@@ -50,6 +50,10 @@ const (
 	// backupRequestMaxAge is the age after which the worker fails a backup
 	// request that is still pending.
 	backupRequestMaxAge = 24 * time.Hour
+
+	// backupRequestMaxAttempts is the number of failed attempts after which
+	// the worker fails a backup request.
+	backupRequestMaxAttempts = 5
 )
 
 // volidAction represents the action to be performed on a volid
@@ -193,7 +197,7 @@ func CreateBackup(parentCtx context.Context, userID uint, groupID *uint, vmID ui
 		return 0, ErrInvalidVMState
 	}
 
-	_, mcontent, err := fetchBackups(parentCtx, vmID, time.Time{})
+	_, mcontent, err := fetchBackups(parentCtx, vmID, vm.CreatedAt)
 	if err != nil {
 		logger.Error("failed to list backups", "error", err)
 

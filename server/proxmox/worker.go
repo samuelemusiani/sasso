@@ -632,6 +632,19 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		nodeName, ok := vmsLocation[v.ID]
+
+		backupNode := nodeName
+		if !ok {
+			backupNode = cClone.TargetNode
+		}
+
+		err = deleteVMUserBackups(parentCtx, backupNode, &v)
+		if err != nil {
+			logger.Error("failed to delete user backups of VM, retrying in the next cycle", "vmid", v.ID, "err", err)
+
+			continue
+		}
+
 		if !ok {
 			logger.Error("Can't delete VM. Not found on cluster resources", "vmid", v.ID)
 
@@ -730,6 +743,67 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 			}
 		}
 	}
+}
+
+// deleteVMUserBackups deletes the backups the owner made of this VM through
+// Sasso: Sasso notes with the VM's owner, taken after the VM was created.
+// The storage is shared, so nothing else is touched.
+func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) error {
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return err
+	}
+
+	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
+	if err != nil {
+		return err
+	}
+
+	backups, err := getProxmoxStorageBackups(parentCtx, storage, uint(v.ID))
+	if err != nil {
+		return err
+	}
+
+	for _, b := range backups {
+		bkn, err := parseBackupNotes(b.Notes)
+		if err != nil || bkn.SassoVerifier != BackupSassoString || bkn.OwnerType != v.OwnerType || bkn.OwnerID != v.OwnerID ||
+			!time.Unix(int64(b.Ctime), 0).After(v.CreatedAt) {
+			continue
+		}
+
+		if bool(b.Protected) {
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			_, err = storage.ChangeProtection(ctx, false, b.Volid)
+
+			cancel()
+
+			if err != nil {
+				return fmt.Errorf("failed to unprotect backup %s: %w", b.Volid, err)
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		t, err := storage.DeleteContent(ctx, b.Volid)
+
+		cancel()
+
+		if err != nil {
+			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
+		}
+
+		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+		if err != nil {
+			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
+		}
+
+		if !isSuccessful {
+			return fmt.Errorf("task deleting backup %s failed", b.Volid)
+		}
+
+		logger.Info("Deleted backup of deleted VM", "vmid", v.ID, "volid", b.Volid)
+	}
+
+	return nil
 }
 
 func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
@@ -2025,6 +2099,7 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2032,6 +2107,7 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
 		if err != nil {
 			logger.Error("failed to get Proxmox storage", "storage", cBackup.Storage, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2054,7 +2130,11 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 				if err != nil {
 					logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
 				}
+
+				continue
 			}
+
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2082,6 +2162,13 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if err != nil {
 			logger.Error("failed to update backup request status", "status", status, "id", r.ID, "error", err)
 		}
+	}
+}
+
+func countBackupRequestAttempt(id uint) {
+	err := db.CountBackupRequestAttempt(id, backupRequestMaxAttempts)
+	if err != nil {
+		logger.Error("failed to count backup request attempt", "id", id, "error", err)
 	}
 }
 
@@ -2143,6 +2230,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2165,6 +2253,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			}
 
 			logger.Error("failed to get VM from DB", "id", r.ID, "vmid", r.VMID, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2235,6 +2324,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		if err != nil {
 			logger.Error("failed to create new vm", "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2540,6 +2630,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2570,6 +2661,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		if err != nil {
 			slog.Error("failed to create vzdump", "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}

@@ -142,14 +142,29 @@ func addInterface(w http.ResponseWriter, r *http.Request) {
 		Status:  "",
 	}
 
+	vmMutex := getVMMutex(uint(vm.ID))
+
+	vmMutex.Lock()
+	defer vmMutex.Unlock()
+
+	// A restore replaces the network cards of the VM
+	bkRequests, err := db.GetBackupRequestsByVMIDStatusAndType(uint(vm.ID), "pending", "restore")
+	if err != nil {
+		logger.Error("Failed to check for pending backup requests", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to check for pending backup requests", http.StatusInternalServerError)
+
+		return
+	}
+
+	if len(bkRequests) > 0 {
+		http.Error(w, "Cannot change interfaces with pending restore backup requests", http.StatusConflict)
+
+		return
+	}
+
 	if candidate.Gateway != "" {
 		// We need to check if there is already another interface with a gateway
 		// on the same VM.
-		vmMutex := getVMMutex(uint(vm.ID))
-
-		vmMutex.Lock()
-		defer vmMutex.Unlock()
-
 		vmIfaces, err := db.GetInterfacesByVMID(vm.ID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -303,14 +318,29 @@ func updateInterface(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	vmMutex := getVMMutex(uint(vm.ID))
+
+	vmMutex.Lock()
+	defer vmMutex.Unlock()
+
+	// A restore replaces the network cards of the VM
+	bkRequests, err := db.GetBackupRequestsByVMIDStatusAndType(uint(vm.ID), "pending", "restore")
+	if err != nil {
+		logger.Error("Failed to check for pending backup requests", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to check for pending backup requests", http.StatusInternalServerError)
+
+		return
+	}
+
+	if len(bkRequests) > 0 {
+		http.Error(w, "Cannot change interfaces with pending restore backup requests", http.StatusConflict)
+
+		return
+	}
+
 	if updatedIface.Gateway != "" {
 		// We need to check if there is already another interface with a gateway
 		// on the same VM.
-		vmMutex := getVMMutex(uint(vm.ID))
-
-		vmMutex.Lock()
-		defer vmMutex.Unlock()
-
 		vmIfaces, err := db.GetInterfacesByVMID(vm.ID)
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusInternalServerError)

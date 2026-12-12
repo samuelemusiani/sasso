@@ -188,17 +188,25 @@ func GetVMByID(vmID uint64) (*VM, error) {
 	return &vm, nil
 }
 
+// DeleteVMByID deletes the VM row together with its backup requests.
 func DeleteVMByID(vmID uint64) error {
-	result := db.Delete(&VM{}, vmID)
-	if result.Error != nil {
-		return fmt.Errorf("failed to delete VM by ID: %w", result.Error)
-	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Where("vm_id = ?", vmID).Delete(&BackupRequest{}).Error
+		if err != nil {
+			return fmt.Errorf("failed to delete backup requests of VM: %w", err)
+		}
 
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
+		result := tx.Delete(&VM{}, vmID)
+		if result.Error != nil {
+			return fmt.Errorf("failed to delete VM by ID: %w", result.Error)
+		}
 
-	return nil
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+
+		return nil
+	})
 }
 
 func UpdateVMStatus(vmID uint64, status string) error {

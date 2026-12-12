@@ -18,6 +18,9 @@ type BackupRequest struct {
 	Volid  *string `gorm:"default:null"`
 	VMID   uint    `gorm:"not null"`
 
+	// Failed attempts of the worker before a Proxmox task existed
+	Attempts uint `gorm:"not null;default:0"`
+
 	OwnerID   uint   `gorm:"not null;index"`
 	OwnerType string `gorm:"not null;index"`
 
@@ -93,6 +96,21 @@ func UpdateBackupRequestStatus(id uint, status string) error {
 		}
 
 		return fmt.Errorf("failed to update backup request status: %w", result.Error)
+	}
+
+	return nil
+}
+
+// CountBackupRequestAttempt counts a failed attempt of a pending request and
+// fails it at the maxAttempts-th.
+func CountBackupRequestAttempt(id uint, maxAttempts uint) error {
+	err := db.Model(&BackupRequest{}).Where("id = ? AND status = ?", id, "pending").
+		Updates(map[string]any{
+			"attempts": gorm.Expr("attempts + 1"),
+			"status":   gorm.Expr("CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END", maxAttempts),
+		}).Error
+	if err != nil {
+		return fmt.Errorf("failed to count backup request attempt: %w", err)
 	}
 
 	return nil
