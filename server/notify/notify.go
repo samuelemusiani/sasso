@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"time"
 
 	"github.com/wneessen/go-mail"
@@ -287,7 +288,7 @@ func sendSingleTelegram(n *notification) error {
 }
 
 func sendTelegramMessage(bot *db.TelegramBot, text string) (err error) {
-	url := fmt.Sprintf("%s%s/sendMessage", telegramAPIURL, bot.Token)
+	endpoint := fmt.Sprintf("%s%s/sendMessage", telegramAPIURL, bot.Token)
 	msg := telegramMessage{
 		ChatID: bot.ChatID,
 		Text:   text,
@@ -300,8 +301,15 @@ func sendTelegramMessage(bot *db.TelegramBot, text string) (err error) {
 
 	client := &http.Client{Timeout: 10 * time.Second}
 
-	req, err := http.NewRequest(http.MethodPost, url, bytes.NewBuffer(jsonMessage))
+	// A *url.Error contains the URL, and the URL contains the bot token.
+	var urlErr *url.Error
+
+	req, err := http.NewRequest(http.MethodPost, endpoint, bytes.NewBuffer(jsonMessage))
 	if err != nil {
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+
 		return fmt.Errorf("error while creating telegram message request: %w", err)
 	}
 
@@ -309,6 +317,10 @@ func sendTelegramMessage(bot *db.TelegramBot, text string) (err error) {
 
 	resp, err := client.Do(req)
 	if err != nil {
+		if errors.As(err, &urlErr) {
+			err = urlErr.Err
+		}
+
 		return fmt.Errorf("error while sending telegram message: %w", err)
 	}
 

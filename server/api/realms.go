@@ -183,7 +183,7 @@ func addRealm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		logger.Info("Adding new LDAP realm", "ldapRealm", ldapRealm)
+		logger.Info("Adding new LDAP realm", "name", ldapRealm.Name, "url", ldapRealm.URL)
 
 		dbRealm := db.LDAPRealm{
 			Realm: db.Realm{
