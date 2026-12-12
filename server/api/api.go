@@ -118,6 +118,8 @@ func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 	publicRouter.Use(middleware.Recoverer)
 	publicRouter.Use(middleware.CleanPath)
 	publicRouter.Use(middleware.RequestSize(maxBodyBytes))
+	publicRouter.Use(middleware.SetHeader("Content-Security-Policy", "frame-ancestors 'none'"))
+	publicRouter.Use(middleware.SetHeader("X-Content-Type-Options", "nosniff"))
 
 	privateRouter.Use(clientIPMiddleware(c.PrivateServer.TrustedProxies))
 	privateRouter.Use(middleware.Recoverer)
