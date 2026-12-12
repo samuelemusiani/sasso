@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net/url"
 
 	"golang.org/x/crypto/bcrypt"
 	"samuelemusiani/sasso/server/db"
@@ -31,6 +32,26 @@ func Init(l *slog.Logger) error {
 	dummyHash, err = bcrypt.GenerateFromPassword([]byte("dummy"), bcrypt.DefaultCost)
 	if err != nil {
 		return fmt.Errorf("failed to hash the dummy password: %w", err)
+	}
+
+	realms, err := db.GetAllRealms()
+	if err != nil {
+		return err
+	}
+
+	for _, r := range realms {
+		if r.Type != db.LDAPRealmType {
+			continue
+		}
+
+		ldapRealm, err := db.GetLDAPRealmByID(r.ID)
+		if err != nil {
+			return err
+		}
+
+		if u, err := url.Parse(ldapRealm.URL); err == nil {
+			warnIfPlainLDAP(u)
+		}
 	}
 
 	return nil

@@ -27,13 +27,14 @@ port = 5432
 # or provide a path to a file containing the key.
 # If the file does not exist, it will be created.
 
-# The key must be in base64 format.
-#key = "c2VjcmV0"
+# The key must be in base64 format and decode to at least 32 bytes.
+#key = "<output of: openssl rand -base64 64>"
 path = "./secrets.key"
 
 # In order for the gateway and vpn service to retrieve information, they
-# need to share a secret with the server.
-internal_secret = "supersegreto"
+# need to share a secret with the server. At least 32 bytes; the server
+# refuses this sample value. Generate one with: openssl rand -base64 48
+internal_secret = "change-me-to-a-random-value-of-at-least-32-bytes"
 
 [proxmox]
 # Proxmox URL

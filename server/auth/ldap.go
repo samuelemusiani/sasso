@@ -194,7 +194,15 @@ func VerifyLDAPURL(lurl string) error {
 		return errors.Join(ErrInvalidConfig, errors.New("invalid LDAP URL"))
 	}
 
+	warnIfPlainLDAP(ldapURL)
+
 	return nil
+}
+
+func warnIfPlainLDAP(u *url.URL) {
+	if u.Scheme == "ldap" {
+		logger.Warn("LDAP realm uses ldap://, the bind and user passwords cross the network in clear; use ldaps://", "url", u.Redacted())
+	}
 }
 
 func VerifyLDAPLoginFilter(login string) error {

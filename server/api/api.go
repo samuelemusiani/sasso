@@ -460,13 +460,18 @@ func clientIPMiddleware(trustedProxies []string) func(http.Handler) http.Handler
 	return middleware.ClientIPFromRemoteAddr
 }
 
+const (
+	minSecretLength      = 32
+	sampleInternalSecret = "change-me-to-a-random-value-of-at-least-32-bytes"
+)
+
 func checkConfig(c Config) error {
-	if len(c.Key) == 0 {
-		return errors.New("api key cannot be empty")
+	if len(c.Key) < minSecretLength {
+		return fmt.Errorf("api key must be at least %d bytes", minSecretLength)
 	}
 
-	if c.InternalSecret == "" {
-		return errors.New("internal secret cannot be empty")
+	if len(c.InternalSecret) < minSecretLength || c.InternalSecret == sampleInternalSecret {
+		return fmt.Errorf("internal secret must be at least %d bytes and not the sample value", minSecretLength)
 	}
 
 	if err := checkServerConfig("public", c.PublicServer); err != nil {

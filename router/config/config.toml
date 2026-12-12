@@ -3,7 +3,8 @@
 [server]
 # To interact with the server API
 endpoint = "http://10.0.0.1:8080"
-secret = "supersegreto"
+# Must equal internal_secret in the server config
+secret = "change-me-to-a-random-value-of-at-least-32-bytes"
 
 [gateway]
 type = "linux" # Only possible value :)
