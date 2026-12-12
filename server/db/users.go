@@ -239,10 +239,10 @@ func CreateUser(user *User) error {
 	return err
 }
 
-func UpdateUser(user *User) error {
-	result := db.Save(user)
+func UpdateUserEmailAndRole(user *User) error {
+	result := db.Model(user).Select("email", "role").Updates(user)
 	if result.Error != nil {
-		return fmt.Errorf("failed to update user: %w", result.Error)
+		return fmt.Errorf("failed to update user email and role: %w", result.Error)
 	}
 
 	return nil

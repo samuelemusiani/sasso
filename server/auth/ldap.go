@@ -147,15 +147,16 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 		return nil, err
 	}
 
-	// Update email if it has changed
+	// Mail and role follow the directory
 	if u.Email != email || u.Role != role {
 		u.Email = email
 		u.Role = role
 
-		err = db.UpdateUser(&u)
+		err = db.UpdateUserEmailAndRole(&u)
 		if err != nil {
-			// Log the error but continue, as the user is authenticated
-			logger.Error("Failed to update user email", "error", err, "username", username, "role", role)
+			logger.Error("Failed to update user email and role", "username", username, "role", role, "error", err)
+
+			return nil, err
 		}
 	}
 
