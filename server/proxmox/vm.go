@@ -483,8 +483,7 @@ func DeleteVM(ownerType OwnerType, ownerID, userID uint, vmID uint64) error {
 	return deleteVMBypass(vmID)
 }
 
-// deleteVMBypass deletes a VM directly without any checks. This is used by
-// the main worker when processing VM deletions.
+// deleteVMBypass sets a VM to pre-deleting without any checks.
 func deleteVMBypass(vmID uint64) error {
 	if err := db.UpdateVMStatus(vmID, string(VMStatusPreDeleting)); err != nil {
 		logger.Error("Failed to update VM status from database", "vmID", vmID, "error", err)

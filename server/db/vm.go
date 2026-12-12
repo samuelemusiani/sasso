@@ -214,6 +214,24 @@ func UpdateVMStatus(vmID uint64, status string) error {
 	return nil
 }
 
+func UpdateVMStatusIfStatus(vmID uint64, fromStatus, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).Update("status", status)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func UpdateVMStatusIfLifeTime(vmID uint64, lifeTime time.Time, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND life_time = ?", vmID, lifeTime).Update("status", status)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
 func UpdateVMResources(vmID uint64, cores, ram, disk uint) error {
 	result := db.Model(&VM{ID: vmID}).
 		UpdateColumns(VM{Cores: cores, RAM: ram, Disk: disk})

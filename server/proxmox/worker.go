@@ -1233,7 +1233,7 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	updateVMsConfiguring()
 }
 
-func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) {
+func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) { //nolint:maintidx
 	allVMStatus := []string{string(VMStatusRunning), string(VMStatusStopped), string(VMStatusPaused)}
 
 	activeVMs, err := db.GetAllActiveVMsWithUnknown()
@@ -1287,9 +1287,13 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 
 			logger.Warn("VM changed status from unknown to a known status", "vmid", r.VMID, "new_status", r.Status)
 
-			err = db.UpdateVMStatus(r.VMID, r.Status)
+			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, r.Status)
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
+			}
+
+			if !updated {
+				continue
 			}
 
 			if vm.OwnerType == "Group" {
@@ -1320,9 +1324,15 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 			if exists && time.Since(vmStatusTimeMapEntry.Time) > timeToWait && vmStatusTimeMapEntry.Value == r.Status {
 				logger.Error("VM status unrecognised, setting status to unknown", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
 
-				err := db.UpdateVMStatus(r.VMID, string(VMStatusUnknown))
+				updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, string(VMStatusUnknown))
 				if err != nil {
 					logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
+				}
+
+				delete(vmStatusTimeMap, r.VMID)
+
+				if !updated {
+					continue
 				}
 
 				if vm.OwnerType == "Group" {
@@ -1334,8 +1344,6 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 				if err != nil {
 					logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
 				}
-
-				delete(vmStatusTimeMap, r.VMID)
 			} else if !exists || vmStatusTimeMapEntry.Value != r.Status {
 				t := time.Now()
 				// if exists {
@@ -1358,9 +1366,15 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 				status = string(VMStatusUnknown)
 			}
 
-			err := db.UpdateVMStatus(r.VMID, status)
+			delete(vmStatusTimeMap, r.VMID)
+
+			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, status)
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", status, "err", err)
+			}
+
+			if !updated {
+				continue
 			}
 
 			if vm.OwnerType == "Group" {
@@ -1372,8 +1386,6 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 			if err != nil {
 				logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", status, "err", err)
 			}
-
-			delete(vmStatusTimeMap, r.VMID)
 		}
 	}
 
@@ -1399,7 +1411,7 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 
 		logger.Error("VM not found on proxmox but is on sasso. Setting status to unknown", "vmid", vmid, "status", activeVMs[i].Status)
 
-		err := db.UpdateVMStatus(vmid, string(VMStatusUnknown))
+		_, err := db.UpdateVMStatusIfStatus(vmid, activeVMs[i].Status, string(VMStatusUnknown))
 		if err != nil {
 			logger.Error("failed to update status of VM", "vmid", vmid, "new_status", VMStatusUnknown, "err", err)
 		}
@@ -2735,10 +2747,14 @@ func enforceVMLifetimes(parentCtx context.Context) {
 		switch {
 		case v.LifeTime.Before(time.Now().Add(-7 * 24 * time.Hour)):
 			// The VM expired more than 7 days ago, we delete it
-			err := deleteVMBypass(v.ID)
+			updated, err := db.UpdateVMStatusIfLifeTime(v.ID, v.LifeTime, string(VMStatusPreDeleting))
 			if err != nil {
 				logger.Error("failed to delete expired VM", "vmid", v.ID, "error", err)
 
+				continue
+			}
+
+			if !updated {
 				continue
 			}
 
@@ -2781,7 +2797,12 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			// The VM expired, but less than 7 days ago, we send the last notification
 			// and stop the VM if it is running
 			if v.Status != string(VMStatusStopped) {
-				err := changeVMStatusBypass(parentCtx, v.ID, "stop")
+				current, err := db.GetVMByID(v.ID)
+				if err != nil || !current.LifeTime.Equal(v.LifeTime) {
+					continue
+				}
+
+				err = changeVMStatusBypass(parentCtx, v.ID, "stop")
 				if err != nil {
 					vmFailedChangeStatus[v.ID] = time.Now()
 					logger.Error("failed to stop expired VM", "vmid", v.ID, "error", err)
