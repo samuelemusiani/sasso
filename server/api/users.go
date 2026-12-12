@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/jwtauth/v5"
 	"samuelemusiani/sasso/server/auth"
 	"samuelemusiani/sasso/server/db"
@@ -34,6 +37,8 @@ type returnUser struct {
 	MaxDisk  uint        `json:"max_disk,omitempty"`  //exhaustruct:optional
 	MaxNets  uint        `json:"max_nets,omitempty"`  //exhaustruct:optional
 }
+
+var loginUsernameRegex = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
 
 func login(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
@@ -61,6 +66,30 @@ func login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !loginUsernameRegex.MatchString(loginReq.Username) {
+		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
+
+		return
+	}
+
+	ip := middleware.GetClientIPAddr(r.Context())
+
+	bits := 64
+	if ip.Is4() {
+		bits = 32
+	}
+
+	// An invalid address gives the zero prefix, one key for all such requests
+	ipKey, _ := ip.Prefix(bits)
+	userKey := newLoginUserKey(loginReq.Realm, loginReq.Username, ipKey)
+
+	if wait := loginLimit.reserve(userKey, ipKey); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+		http.Error(w, "Too many login attempts", http.StatusTooManyRequests)
+
+		return
+	}
+
 	user, err := auth.Authenticate(loginReq.Username, loginReq.Password, loginReq.Realm)
 	if err != nil {
 		switch {
@@ -69,6 +98,7 @@ func login(w http.ResponseWriter, r *http.Request) {
 
 			return
 		default:
+			loginLimit.release(userKey, userKey.account, ipKey)
 			logger.Error("failed to authenticate user", "error", err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 
@@ -76,6 +106,8 @@ func login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	loginLimit.forget(userKey)
+	loginLimit.release(userKey.account, ipKey)
 	logger.Info("User authenticated successfully", "userID", user.ID)
 
 	// Password matches, create JWT token

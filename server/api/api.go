@@ -36,6 +36,7 @@ var (
 	publicServer  *http.Server
 	portForwards  config.PortForwards
 	limitsConfig  config.Limits
+	loginLimit    *loginLimiter
 
 	wireguardConfig config.Wireguard
 	// vpnServiceAddress is the address of the WireGuard interface of the VPN
@@ -101,6 +102,7 @@ func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 
 	portForwards = c.PortForwards
 	limitsConfig = c.Limits
+	loginLimit = newLoginLimiter()
 	vmsSubnet = c.Network.UsableSubnet
 
 	if err := setWireguardVars(c.Wireguard); err != nil {

@@ -2,8 +2,10 @@ package auth
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 
+	"golang.org/x/crypto/bcrypt"
 	"samuelemusiani/sasso/server/db"
 )
 
@@ -15,10 +17,21 @@ var (
 	ErrTooManyUsers     = errors.New("too many users found")
 
 	ErrInvalidConfig = errors.New("invalid realm configuration")
+
+	// dummyHash is compared when a local user does not exist, so that the
+	// answer takes as long as for a wrong password
+	dummyHash []byte
 )
 
 func Init(l *slog.Logger) error {
 	logger = l
+
+	var err error
+
+	dummyHash, err = bcrypt.GenerateFromPassword([]byte("dummy"), bcrypt.DefaultCost)
+	if err != nil {
+		return fmt.Errorf("failed to hash the dummy password: %w", err)
+	}
 
 	return nil
 }
