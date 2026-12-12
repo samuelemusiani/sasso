@@ -458,15 +458,13 @@ func UpdateVMLifetime(vmID uint64, newLifetime time.Time) error {
 			return ErrInsufficientResources
 		}
 
-		vm.LifeTime = newLifetime
+		res := tx.Model(&VM{}).Where("id = ?", vmID).Update("life_time", newLifetime)
+		if res.Error != nil {
+			return fmt.Errorf("failed to update VM lifetime: %w", res.Error)
+		}
 
-		err = tx.Save(&vm).Error
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-
-			return fmt.Errorf("failed to save VM: %w", err)
+		if res.RowsAffected == 0 {
+			return ErrNotFound
 		}
 
 		return nil

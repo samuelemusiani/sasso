@@ -264,7 +264,18 @@ func updateVMLifetime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vmID := mustGetVMFromContext(r).ID
+	vm := mustGetVMFromContext(r)
+
+	if vm.OwnerType == "Group" {
+		role := mustGetUserRoleInGroupFromContext(r)
+		if role != "admin" && role != "owner" {
+			http.Error(w, "Permission denied", http.StatusForbidden)
+
+			return
+		}
+	}
+
+	vmID := vm.ID
 
 	m := getVMMutex(uint(vmID))
 
