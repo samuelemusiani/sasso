@@ -6,6 +6,7 @@ import (
 	"log"
 	"log/slog"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/seancfoley/ipaddress-go/ipaddr"
@@ -49,9 +50,11 @@ func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits
 
 	var err error
 
-	url := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=disable", c.Host, c.User, c.Password, c.Database, c.Port)
+	q := strings.NewReplacer(`\`, `\\`, `'`, `\'`)
+	dsn := fmt.Sprintf("host='%s' user='%s' password='%s' dbname='%s' port=%d sslmode=disable",
+		q.Replace(c.Host), q.Replace(c.User), q.Replace(c.Password), q.Replace(c.Database), c.Port)
 
-	db, err = gorm.Open(postgres.Open(url), &gorm.Config{
+	db, err = gorm.Open(postgres.Open(dsn), &gorm.Config{
 		Logger: gormlogger.New(
 			log.New(os.Stdout, "\r\n", log.LstdFlags),
 			gormlogger.Config{
