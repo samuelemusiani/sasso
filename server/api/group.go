@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
 	"regexp"
 	"slices"
@@ -937,6 +938,12 @@ func setGroupResources(w http.ResponseWriter, r *http.Request) {
 	var req addGroupResourcesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
+
+		return
+	}
+
+	if max(req.Cores, req.RAM, req.Disk, req.Nets) > math.MaxInt32 {
+		http.Error(w, "Resource values must be at most 2147483647", http.StatusBadRequest)
 
 		return
 	}

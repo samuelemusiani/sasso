@@ -175,7 +175,7 @@ const gatewayErrorMessage = computed(() => gatewayValidationResult.value.message
 
 const vlanTagValidationResult = computed(() => {
   const vlanTag = form.value.vlan_tag
-  if (vlanTag === '' || typeof vlanTag !== 'number' || vlanTag < 0 || vlanTag > 4095) {
+  if (vlanTag === '' || typeof vlanTag !== 'number' || vlanTag < 0 || vlanTag > 4094) {
     return 'error'
   }
   return 'info'
@@ -191,7 +191,7 @@ const vlanTagClasses = computed(() => {
 
 const vlanTagMessage = computed(() => {
   if (vlanTagValidationResult.value === 'error') {
-    return 'The VLAN tag must be a number between 0 and 4095.'
+    return 'The VLAN tag must be a number between 0 and 4094.'
   } else {
     return defaultVlanTagMessage
   }

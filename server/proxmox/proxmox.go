@@ -142,9 +142,9 @@ func checkConfig(c *config.Proxmox) error {
 		return errors.Join(ErrInvalidCloneIDTemplate, e)
 	}
 
-	tmp := len(strings.Replace(idTemplate, "{{vmid}}", "", 1)) + c.Clone.VMIDUserDigits + c.Clone.VMIDVMDigits
+	tmp := len(strings.Replace(idTemplate, "{{vmid}}", "", 1)) + 1 + c.Clone.VMIDUserDigits + c.Clone.VMIDVMDigits
 	if tmp < 3 || tmp > 9 {
-		e := fmt.Errorf("invalid Proxmox clone ID template. The total length must be between 3 and 9 characters. template: %s length: %d", idTemplate, tmp)
+		e := fmt.Errorf("invalid Proxmox clone ID template. The total length, including the group digit, must be between 3 and 9 characters. template: %s length: %d", idTemplate, tmp)
 
 		return errors.Join(ErrInvalidCloneIDTemplate, e)
 	}

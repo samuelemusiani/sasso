@@ -267,8 +267,8 @@ func checkIfIPInUse(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if req.VlanTag > 4095 {
-		http.Error(w, "VLAN tag must be between 0 and 4095", http.StatusBadRequest)
+	if req.VlanTag > 4094 {
+		http.Error(w, "VLAN tag must be between 0 and 4094", http.StatusBadRequest)
 
 		return
 	}

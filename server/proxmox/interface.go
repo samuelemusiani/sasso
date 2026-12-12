@@ -216,6 +216,10 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 		return errors.New("vlan_tag must be 0 for non-vlan-aware vnets")
 	}
 
+	if iface.VlanTag > 4094 {
+		return errors.New("vlan_tag must be between 0 (untagged) and 4094")
+	}
+
 	prefix, err := netip.ParsePrefix(iface.IPAdd)
 	if err != nil || !prefix.Addr().Is4() || prefix.Bits() < 8 {
 		return errors.New("ip_add must be an IPv4 address with a prefix length between 8 and 32")

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -211,6 +212,14 @@ func generateFullVMID(ownerType OwnerType, ownerID uint, vmOwnerID uint) (uint64
 		groupBit = 1
 	}
 
+	if float64(ownerID) >= math.Pow10(cClone.VMIDUserDigits) {
+		return 0, fmt.Errorf("owner ID %d does not fit in %d digits", ownerID, cClone.VMIDUserDigits)
+	}
+
+	if float64(vmOwnerID) >= math.Pow10(cClone.VMIDVMDigits) {
+		return 0, errors.Join(ErrInvalidVMParam, fmt.Errorf("no VM ID left for this owner: counter %d does not fit in %d digits", vmOwnerID, cClone.VMIDVMDigits))
+	}
+
 	svmid := fmt.Sprintf("%d%0*d%0*d", groupBit, cClone.VMIDUserDigits, ownerID, cClone.VMIDVMDigits, vmOwnerID)
 	svmid = strings.Replace(cClone.IDTemplate, "{{vmid}}", svmid, 1)
 
@@ -339,15 +348,9 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 			return nil, err
 		}
 
-		if currentResources.Cores+req.Cores > user.MaxCores {
-			return nil, ErrInsufficientResources
-		}
-
-		if currentResources.RAM+req.RAM > user.MaxRAM {
-			return nil, ErrInsufficientResources
-		}
-
-		if currentResources.Disk+req.Disk > user.MaxDisk {
+		if exceedsLimit(currentResources.Cores, req.Cores, user.MaxCores) ||
+			exceedsLimit(currentResources.RAM, req.RAM, user.MaxRAM) ||
+			exceedsLimit(currentResources.Disk, req.Disk, user.MaxDisk) {
 			return nil, ErrInsufficientResources
 		}
 	}
@@ -865,6 +868,10 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 	return nil
 }
 
+func exceedsLimit(used, add, limit uint) bool {
+	return add > limit || used > limit-add
+}
+
 // VMs for a single user or group have a unique ID that is incremented. This
 // is used to generate the full VM ID. This function takes all the existing
 // VM IDs for a user or group and returns the highest unique owner ID used.
@@ -873,34 +880,17 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 //
 // IMPORTANT: this function *panics* if the clone ID template is invalid.
 func getLastUsedUniqueOwnerIDInVMs(ids []uint) uint {
-	// like 600{{vmid}} or 60{{vmid}}0
-	first := strings.Index("60{{vmid}}", "{{vmid}}") // 3
-	if first == -1 {
-		panic("invalid clone ID template")
-	}
-
 	var maxID uint
 
 	for _, id := range ids {
-		sid := strconv.Itoa(int(id))
-		if len(sid) < 1+cClone.VMIDUserDigits {
-			logger.Error("VM ID in database is shorter than expected", "id", id)
-
-			continue
-		}
-
-		sUniqueID := sid[first+1+cClone.VMIDUserDigits:]
-
-		uniqueOwnerID, err := strconv.Atoi(sUniqueID)
+		uniqueOwnerID, err := getUniqueOwnerIDInVM(id)
 		if err != nil {
-			logger.Error("Failed to convert unique owner ID to integer", "id", sid, "error", err)
+			logger.Error("Failed to get unique owner ID of VM", "id", id, "error", err)
 
 			continue
 		}
 
-		if uint(uniqueOwnerID) > maxID {
-			maxID = uint(uniqueOwnerID)
-		}
+		maxID = max(maxID, uniqueOwnerID)
 	}
 
 	return maxID
@@ -914,12 +904,15 @@ func getUniqueOwnerIDInVM(id uint) (uint, error) {
 		panic("invalid clone ID template")
 	}
 
+	start := first + 1 + cClone.VMIDUserDigits
+	end := start + cClone.VMIDVMDigits
+
 	sid := strconv.Itoa(int(id))
-	if len(sid) < 1+cClone.VMIDUserDigits {
+	if len(sid) != len(cClone.IDTemplate)-len("{{vmid}}")+end-first {
 		return 0, fmt.Errorf("invalid VM ID in database: %d", id)
 	}
 
-	sUniqueID := sid[first+1+cClone.VMIDUserDigits:]
+	sUniqueID := sid[start:end]
 
 	uniqueOwnerID, err := strconv.Atoi(sUniqueID)
 	if err != nil {
@@ -1005,9 +998,9 @@ func UpdateVMResources(parentCtx context.Context, vmid uint64, cores, ram, disk 
 		}
 	}
 
-	if currentResources.Cores-vm.Cores+cores > maxResources.Cores ||
-		currentResources.RAM-vm.RAM+ram > maxResources.RAM ||
-		currentResources.Disk-vm.Disk+disk > maxResources.Disk {
+	if exceedsLimit(currentResources.Cores-vm.Cores, cores, maxResources.Cores) ||
+		exceedsLimit(currentResources.RAM-vm.RAM, ram, maxResources.RAM) ||
+		exceedsLimit(currentResources.Disk-vm.Disk, disk, maxResources.Disk) {
 		return ErrInsufficientResources
 	}
 
