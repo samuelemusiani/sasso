@@ -13,7 +13,7 @@ type Notification struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 
-	Status  string `gorm:"not null;default:'pending','sent'"`
+	Status  string `gorm:"not null"`
 	Body    string `gorm:"type:text;not null"`
 	Subject string `gorm:"type:varchar(255);not null"`
 
