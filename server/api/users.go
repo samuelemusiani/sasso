@@ -5,11 +5,14 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
+	"regexp"
 	"strconv"
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/jwtauth/v5"
 	"samuelemusiani/sasso/server/auth"
 	"samuelemusiani/sasso/server/db"
@@ -33,12 +36,30 @@ type returnUser struct {
 	MaxRAM   uint        `json:"max_ram,omitempty"`   //exhaustruct:optional
 	MaxDisk  uint        `json:"max_disk,omitempty"`  //exhaustruct:optional
 	MaxNets  uint        `json:"max_nets,omitempty"`  //exhaustruct:optional
+
+	// Admin user view: max_* above is the allowance, these are the parts of
+	// it donated to groups
+	DonatedCores uint `json:"donated_cores,omitempty"` //exhaustruct:optional
+	DonatedRAM   uint `json:"donated_ram,omitempty"`   //exhaustruct:optional
+	DonatedDisk  uint `json:"donated_disk,omitempty"`  //exhaustruct:optional
+	DonatedNets  uint `json:"donated_nets,omitempty"`  //exhaustruct:optional
 }
 
+var loginUsernameRegex = regexp.MustCompile(`^[A-Za-z0-9._@-]{1,64}$`)
+
 func login(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, maxLoginBodyBytes)
+
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
 		logger.Error("failed to read body", "error", err)
+
+		if mbe := new(http.MaxBytesError); errors.As(err, &mbe) {
+			http.Error(w, "Request body too large", http.StatusRequestEntityTooLarge)
+
+			return
+		}
+
 		http.Error(w, "Failed to read body", http.StatusBadRequest)
 
 		return
@@ -52,18 +73,39 @@ func login(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !loginUsernameRegex.MatchString(loginReq.Username) {
+		http.Error(w, "Invalid username or password", http.StatusUnauthorized)
+
+		return
+	}
+
+	ip := middleware.GetClientIPAddr(r.Context())
+
+	bits := 64
+	if ip.Is4() {
+		bits = 32
+	}
+
+	// An invalid address gives the zero prefix, one key for all such requests
+	ipKey, _ := ip.Prefix(bits)
+	userKey := newLoginUserKey(loginReq.Realm, loginReq.Username, ipKey)
+
+	if wait := loginLimit.reserve(userKey, ipKey); wait > 0 {
+		w.Header().Set("Retry-After", strconv.Itoa(max(1, int(math.Ceil(wait.Seconds())))))
+		http.Error(w, "Too many login attempts", http.StatusTooManyRequests)
+
+		return
+	}
+
 	user, err := auth.Authenticate(loginReq.Username, loginReq.Password, loginReq.Realm)
 	if err != nil {
 		switch {
-		case errors.Is(err, auth.ErrUserNotFound):
-			http.Error(w, "User not found", http.StatusUnauthorized)
-
-			return
-		case errors.Is(err, auth.ErrPasswordMismatch):
-			http.Error(w, "Password mismatch", http.StatusUnauthorized)
+		case errors.Is(err, auth.ErrUserNotFound), errors.Is(err, auth.ErrPasswordMismatch):
+			http.Error(w, "Invalid username or password", http.StatusUnauthorized)
 
 			return
 		default:
+			loginLimit.release(userKey, userKey.account, ipKey)
 			logger.Error("failed to authenticate user", "error", err)
 			http.Error(w, "Internal server error", http.StatusInternalServerError)
 
@@ -71,6 +113,8 @@ func login(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	loginLimit.forget(userKey)
+	loginLimit.release(userKey.account, ipKey)
 	logger.Info("User authenticated successfully", "userID", user.ID)
 
 	// Password matches, create JWT token
@@ -241,16 +285,32 @@ func getUser(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The local admin's group resources are gifts, not donations
+	var donated db.ResourcesWithNets
+	if realm.Name != "Local" || user.Username != "admin" {
+		donated, err = db.GetUserGroupResourcesByUserID(user.ID)
+		if err != nil {
+			logger.Error("failed to get user donations", "error", err)
+			http.Error(w, "Internal server error", http.StatusInternalServerError)
+
+			return
+		}
+	}
+
 	returnUser := returnUser{
-		ID:       user.ID,
-		Username: user.Username,
-		Email:    user.Email,
-		Realm:    realm.Name,
-		Role:     user.Role,
-		MaxCores: user.MaxCores,
-		MaxRAM:   user.MaxRAM,
-		MaxDisk:  user.MaxDisk,
-		MaxNets:  user.MaxNets,
+		ID:           user.ID,
+		Username:     user.Username,
+		Email:        user.Email,
+		Realm:        realm.Name,
+		Role:         user.Role,
+		MaxCores:     user.MaxCores + donated.Cores,
+		MaxRAM:       user.MaxRAM + donated.RAM,
+		MaxDisk:      user.MaxDisk + donated.Disk,
+		MaxNets:      user.MaxNets + donated.Nets,
+		DonatedCores: donated.Cores,
+		DonatedRAM:   donated.RAM,
+		DonatedDisk:  donated.Disk,
+		DonatedNets:  donated.Nets,
 	}
 
 	w.Header().Set("Content-Type", "application/json")
@@ -284,7 +344,18 @@ func updateUserLimits(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	defer m.Unlock()
 
-	if err := db.UpdateUserLimits(req.UserID, req.MaxCores, req.MaxRAM, req.MaxDisk, req.MaxNets); err != nil {
+	err := db.UpdateUserLimits(req.UserID, req.MaxCores, req.MaxRAM, req.MaxDisk, req.MaxNets)
+	switch {
+	case errors.Is(err, db.ErrNotFound):
+		http.Error(w, "User not found", http.StatusNotFound)
+
+		return
+	case errors.Is(err, db.ErrInsufficientResources):
+		http.Error(w, "Limits are below what the user has donated to groups", http.StatusConflict)
+
+		return
+	case err != nil:
+		logger.Error("failed to update user limits", "userID", req.UserID, "error", err)
 		http.Error(w, "Failed to update user limits", http.StatusInternalServerError)
 
 		return

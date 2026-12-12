@@ -157,7 +157,7 @@ function deleteBackup(backupID: string) {
     })
     .catch((err) => {
       console.error('Failed to delete backup:', err)
-      toastError(`Failed to send delete request for backup.`)
+      toastError('Failed to send delete request for backup: ' + err.response?.data)
     })
     .finally(() => {
       showDeleteModal.value = false
@@ -181,7 +181,7 @@ function protectBackup(backupID: string, protect: boolean) {
     })
     .catch((err) => {
       console.error('Failed to toggle backup protection:', err)
-      toastError(`Failed to toggle protection for backup.`)
+      toastError('Failed to toggle protection for backup: ' + err.response?.data)
     })
     .finally(() => {
       loading.stop('backup', backupID, 'protect')
@@ -206,7 +206,7 @@ async function makeBackup(): Promise<boolean> {
     .catch((err) => {
       error.value = 'Failed to create backup: ' + err.response.data
       console.error('Failed to create backup:', err)
-      toastError('Failed to send backup creation request.')
+      toastError('Failed to send backup creation request: ' + err.response?.data)
       return false
     })
     .finally(() => {
@@ -275,6 +275,9 @@ onBeforeUnmount(() => {
         type="text"
         placeholder="Name"
         v-model="name"
+        pattern="[A-Za-z0-9 ._\-]+"
+        maxlength="40"
+        title="Only letters, numbers, spaces, '.', '_' or '-' (max 40)"
         class="input w-full rounded-lg"
       />
       <label class="label">Backup Notes</label>

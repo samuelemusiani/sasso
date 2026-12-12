@@ -111,6 +111,9 @@ onMounted(() => {
           v-model="name"
           class="input w-full rounded-lg border p-2"
           placeholder="Group Name"
+          pattern="[A-Za-z0-9 ._\-]+"
+          maxlength="64"
+          title="Only letters, numbers, spaces, '.', '_' or '-' (max 64)"
         />
       </div>
       <div>

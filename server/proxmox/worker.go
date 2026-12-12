@@ -12,7 +12,6 @@ import (
 	"time"
 
 	gprox "github.com/luthermonson/go-proxmox"
-	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"samuelemusiani/sasso/server/db"
 	"samuelemusiani/sasso/server/notify"
 )
@@ -90,7 +89,7 @@ func Worker(ctx context.Context) {
 		workerCycleDurationObserve("configure_vnets", func() { configureVNets(ctx, cluster) })
 		workerCycleDurationObserve("update_vnets", func() { updateVNets(ctx, cluster) })
 
-		workerCycleDurationObserve("create_vms", func() { createVMs(ctx) })
+		workerCycleDurationObserve("create_vms", func() { createVMs(ctx, cluster) })
 		workerCycleDurationObserve("update_vms", func() { updateVMs(ctx, cluster) })
 
 		workerCycleDurationObserve("lifetime_vms", func() { enforceVMLifetimes(ctx) })
@@ -226,6 +225,8 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
+	created := make([]db.Net, 0, len(vnets))
+
 	for _, v := range vnets {
 		options := &gprox.VNetOptions{
 			Name:      v.Name,
@@ -245,12 +246,16 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
+		created = append(created, v)
+
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusCreating))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusCreating, "err", err)
-
-			continue
 		}
+	}
+
+	if len(created) == 0 {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -273,8 +278,8 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 	if !isSuccessful {
 		logger.Error("failed to apply SDN changes in Proxmox")
-		// Set all VNets status to 'unknown'
-		for _, v := range vnets {
+
+		for _, v := range created {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
@@ -286,7 +291,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 	logger.Debug("SDN changes applied successfully")
 
-	for _, v := range vnets {
+	for _, v := range created {
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
@@ -312,7 +317,73 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
+	// Proxmox deletes a VNet even if a VM config still uses it as bridge
+	resources, err := getProxmoxResources(parentCtx, cluster, "vm")
+	if err != nil {
+		logger.Error("failed to get Proxmox cluster resources, not deleting VNets", "error", err)
+
+		return
+	}
+
+	bridgeUsers := make(map[string][]uint64)
+	nodes := make(map[string]*gprox.Node)
+
+	var unreadable []uint64
+
+	for _, r := range resources {
+		if r.Type != "qemu" {
+			continue
+		}
+
+		node, ok := nodes[r.Node]
+		if !ok {
+			node, err = getProxmoxNode(parentCtx, client, r.Node)
+			if err != nil {
+				logger.Error("failed to get Proxmox node", "node", r.Node, "error", err)
+
+				unreadable = append(unreadable, r.VMID)
+
+				continue
+			}
+
+			nodes[r.Node] = node
+		}
+
+		vm, err := getProxmoxVM(parentCtx, node, int(r.VMID))
+		if err != nil {
+			logger.Error("failed to get Proxmox VM", "vmid", r.VMID, "error", err)
+
+			unreadable = append(unreadable, r.VMID)
+
+			continue
+		}
+
+		for _, n := range vm.VirtualMachineConfig.Nets {
+			for part := range strings.SplitSeq(n, ",") {
+				if bridge, found := strings.CutPrefix(part, "bridge="); found {
+					bridgeUsers[bridge] = append(bridgeUsers[bridge], r.VMID)
+				}
+			}
+		}
+	}
+
+	// A node that is down makes the configs of its VMs unreadable, so no VNet
+	// is deleted until it is back. Accepted for now.
+	if len(unreadable) > 0 {
+		logger.Error("Can't read the config of some VMs, not deleting VNets", "vmids", unreadable)
+
+		return
+	}
+
+	deleted := make([]db.Net, 0, len(vnets))
+
 	for _, v := range vnets {
+		if vmids, ok := bridgeUsers[v.Name]; ok {
+			logger.Error("VNet is still used by VMs on Proxmox, not deleting it", "vnet", v.Name, "vmids", vmids)
+
+			continue
+		}
+
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		err := cluster.DeleteSDNVNet(ctx, v.Name)
 
@@ -324,12 +395,16 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
+		deleted = append(deleted, v)
+
 		err = db.UpdateVNetStatus(v.ID, string(VNetStatusDeleting))
 		if err != nil {
 			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusDeleting, "err", err)
-
-			continue
 		}
+	}
+
+	if len(deleted) == 0 {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -353,7 +428,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	if isSuccessful {
 		logger.Debug("SDN changes applied successfully")
 
-		for _, v := range vnets {
+		for _, v := range deleted {
 			err = db.DeleteNetByID(v.ID)
 			if err != nil {
 				logger.Error("failed to delete VNet from DB", "vnet", v.Name, "err", err)
@@ -362,7 +437,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	} else {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
-		for _, v := range vnets {
+		for _, v := range deleted {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
@@ -371,8 +446,26 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	}
 }
 
+func vmMarker(v *db.VM) string {
+	return fmt.Sprintf("sasso-%d-%d", v.ID, v.CreatedAt.UnixMicro())
+}
+
+func vmHasMarker(parentCtx context.Context, nodeName string, v *db.VM) (bool, error) {
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return false, err
+	}
+
+	vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
+	if err != nil {
+		return false, err
+	}
+
+	return strings.TrimSpace(vm.VirtualMachineConfig.Description) == vmMarker(v), nil
+}
+
 // createVMs creates VMs from proxmox that are in the 'pre-creating' status.
-func createVMs(parentCtx context.Context) {
+func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -390,6 +483,18 @@ func createVMs(parentCtx context.Context) {
 		return
 	}
 
+	resources, err := getProxmoxResources(parentCtx, cluster, "vm")
+	if err != nil {
+		logger.Error("failed to get Proxmox resources", "error", err)
+
+		return
+	}
+
+	usedVMIDs := make(map[uint64]struct{}, len(resources))
+	for _, r := range resources {
+		usedVMIDs[r.VMID] = struct{}{}
+	}
+
 	// https://github.com/luthermonson/go-proxmox/issues/102
 	var optionFull uint8
 	if cClone.Full {
@@ -405,6 +510,17 @@ func createVMs(parentCtx context.Context) {
 		}
 
 		if v.Status != string(VMStatusPreCreating) {
+			continue
+		}
+
+		if _, ok := usedVMIDs[v.ID]; ok {
+			logger.Error("VMID already in use on Proxmox, not cloning. Setting status to unknown", "vmid", v.ID)
+
+			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
+			if err != nil {
+				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
+			}
+
 			continue
 		}
 
@@ -440,9 +556,10 @@ func createVMs(parentCtx context.Context) {
 		}
 
 		cloningOptions := gprox.VirtualMachineCloneOptions{
-			Full:   optionFull,
-			Target: cClone.TargetNode,
-			Name:   vmName,
+			Full:        optionFull,
+			Target:      cClone.TargetNode,
+			Name:        vmName,
+			Description: vmMarker(&v),
 		}
 
 		// Create the VM in Proxmox
@@ -515,6 +632,19 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		nodeName, ok := vmsLocation[v.ID]
+
+		backupNode := nodeName
+		if !ok {
+			backupNode = cClone.TargetNode
+		}
+
+		err = deleteVMUserBackups(parentCtx, backupNode, &v)
+		if err != nil {
+			logger.Error("failed to delete user backups of VM, retrying in the next cycle", "vmid", v.ID, "err", err)
+
+			continue
+		}
+
 		if !ok {
 			logger.Error("Can't delete VM. Not found on cluster resources", "vmid", v.ID)
 
@@ -534,6 +664,17 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 
 		vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
 		if err != nil {
+			continue
+		}
+
+		if strings.TrimSpace(vm.VirtualMachineConfig.Description) != vmMarker(&v) {
+			logger.Error("VM on Proxmox was not created by sasso for this row, not deleting it. Deleting only from DB", "vmid", v.ID, "node", nodeName)
+
+			err = db.DeleteVMByID(v.ID)
+			if err != nil {
+				logger.Error("failed to delete VM", "vmid", v.ID, "err", err)
+			}
+
 			continue
 		}
 
@@ -602,6 +743,67 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 			}
 		}
 	}
+}
+
+// deleteVMUserBackups deletes the backups the owner made of this VM through
+// Sasso: Sasso notes with the VM's owner, taken after the VM was created.
+// The storage is shared, so nothing else is touched.
+func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) error {
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return err
+	}
+
+	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
+	if err != nil {
+		return err
+	}
+
+	backups, err := getProxmoxStorageBackups(parentCtx, storage, uint(v.ID))
+	if err != nil {
+		return err
+	}
+
+	for _, b := range backups {
+		bkn, err := parseBackupNotes(b.Notes)
+		if err != nil || bkn.SassoVerifier != BackupSassoString || bkn.OwnerType != v.OwnerType || bkn.OwnerID != v.OwnerID ||
+			!time.Unix(int64(b.Ctime), 0).After(v.CreatedAt) {
+			continue
+		}
+
+		if bool(b.Protected) {
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			_, err = storage.ChangeProtection(ctx, false, b.Volid)
+
+			cancel()
+
+			if err != nil {
+				return fmt.Errorf("failed to unprotect backup %s: %w", b.Volid, err)
+			}
+		}
+
+		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+		t, err := storage.DeleteContent(ctx, b.Volid)
+
+		cancel()
+
+		if err != nil {
+			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
+		}
+
+		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+		if err != nil {
+			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
+		}
+
+		if !isSuccessful {
+			return fmt.Errorf("task deleting backup %s failed", b.Volid)
+		}
+
+		logger.Info("Deleted backup of deleted VM", "vmid", v.ID, "volid", b.Volid)
+	}
+
+	return nil
 }
 
 func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
@@ -1090,7 +1292,7 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
-	updateVMsActive(resources)
+	updateVMsActive(parentCtx, resources)
 
 	// Sometimes the server could be restarted while VMs are being created or
 	// deleted, leaving some VMs in 'creating' or 'deleting' status.
@@ -1098,14 +1300,14 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	// 'pre-configuring', otherwise we set them to 'pre-creating' to trigger a creation.
 	// For 'deleting' VMs, if they are not found on Proxmox, we delete them from the DB,
 	// otherwise we set them to 'pre-deleting' to trigger a deletion.
-	updateVMsCreatingDeleting(resources)
+	updateVMsCreatingDeleting(parentCtx, resources)
 
 	// For 'configuring' we just put them to 'pre-configuring' to trigger a
 	// reconfiguration.
 	updateVMsConfiguring()
 }
 
-func updateVMsActive(resources []*gprox.ClusterResource) {
+func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) { //nolint:maintidx
 	allVMStatus := []string{string(VMStatusRunning), string(VMStatusStopped), string(VMStatusPaused)}
 
 	activeVMs, err := db.GetAllActiveVMsWithUnknown()
@@ -1144,11 +1346,28 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 
 		switch {
 		case vm.Status == string(VMStatusUnknown) && statusInSlices:
+			matches, err := vmHasMarker(parentCtx, r.Node, vm)
+			if err != nil {
+				logger.Error("failed to check identity of VM with unknown status", "vmid", r.VMID, "node", r.Node, "err", err)
+
+				continue
+			}
+
+			if !matches {
+				logger.Warn("VM on Proxmox was not created by sasso for this row, leaving status unknown", "vmid", r.VMID, "node", r.Node)
+
+				continue
+			}
+
 			logger.Warn("VM changed status from unknown to a known status", "vmid", r.VMID, "new_status", r.Status)
 
-			err := db.UpdateVMStatus(r.VMID, r.Status)
+			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, r.Status)
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
+			}
+
+			if !updated {
+				continue
 			}
 
 			if vm.OwnerType == "Group" {
@@ -1179,9 +1398,15 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 			if exists && time.Since(vmStatusTimeMapEntry.Time) > timeToWait && vmStatusTimeMapEntry.Value == r.Status {
 				logger.Error("VM status unrecognised, setting status to unknown", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
 
-				err := db.UpdateVMStatus(r.VMID, string(VMStatusUnknown))
+				updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, string(VMStatusUnknown))
 				if err != nil {
 					logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
+				}
+
+				delete(vmStatusTimeMap, r.VMID)
+
+				if !updated {
+					continue
 				}
 
 				if vm.OwnerType == "Group" {
@@ -1193,8 +1418,6 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 				if err != nil {
 					logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
 				}
-
-				delete(vmStatusTimeMap, r.VMID)
 			} else if !exists || vmStatusTimeMapEntry.Value != r.Status {
 				t := time.Now()
 				// if exists {
@@ -1217,9 +1440,15 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 				status = string(VMStatusUnknown)
 			}
 
-			err := db.UpdateVMStatus(r.VMID, status)
+			delete(vmStatusTimeMap, r.VMID)
+
+			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, status)
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", status, "err", err)
+			}
+
+			if !updated {
+				continue
 			}
 
 			if vm.OwnerType == "Group" {
@@ -1231,8 +1460,6 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 			if err != nil {
 				logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", status, "err", err)
 			}
-
-			delete(vmStatusTimeMap, r.VMID)
 		}
 	}
 
@@ -1258,14 +1485,14 @@ func updateVMsActive(resources []*gprox.ClusterResource) {
 
 		logger.Error("VM not found on proxmox but is on sasso. Setting status to unknown", "vmid", vmid, "status", activeVMs[i].Status)
 
-		err := db.UpdateVMStatus(vmid, string(VMStatusUnknown))
+		_, err := db.UpdateVMStatusIfStatus(vmid, activeVMs[i].Status, string(VMStatusUnknown))
 		if err != nil {
 			logger.Error("failed to update status of VM", "vmid", vmid, "new_status", VMStatusUnknown, "err", err)
 		}
 	}
 }
 
-func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
+func updateVMsCreatingDeleting(parentCtx context.Context, resources []*gprox.ClusterResource) {
 	// We map resources by VMID for easier access
 	vmidToResource := make(map[uint64]*gprox.ClusterResource)
 
@@ -1285,7 +1512,7 @@ func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
 	}
 
 	for _, v := range creatingVMs {
-		_, ok := vmidToResource[v.ID]
+		r, ok := vmidToResource[v.ID]
 		if !ok {
 			logger.Warn("VM in 'creating' status not found in Proxmox. Setting status to 'pre-creating'", "vmid", v.ID)
 
@@ -1293,11 +1520,31 @@ func updateVMsCreatingDeleting(resources []*gprox.ClusterResource) {
 			if err != nil {
 				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreCreating, "err", err)
 			}
+
+			continue
+		}
+
+		matches, err := vmHasMarker(parentCtx, r.Node, &v)
+		if err != nil {
+			logger.Error("failed to check identity of VM in 'creating' status", "vmid", v.ID, "node", r.Node, "err", err)
+
+			continue
+		}
+
+		if !matches {
+			logger.Error("VM in 'creating' status found in Proxmox but not created by sasso for this row. Setting status to 'unknown'", "vmid", v.ID, "node", r.Node)
+
+			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
+			if err != nil {
+				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
+			}
+
+			continue
 		}
 
 		logger.Info("VM in 'creating' status found in Proxmox. Setting status to 'pre-configuring'", "vmid", v.ID)
 
-		err := db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
+		err = db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
 		if err != nil {
 			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
 		}
@@ -1480,16 +1727,22 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		gatewayIPAddress := ipaddr.NewIPAddressString(iface.Gateway)
-		gatewayIPAddressNoMask := gatewayIPAddress.GetAddress().WithoutPrefixLen().String()
+		removeCard := func() {
+			toDelete := fmt.Sprintf("net%d,ipconfig%d", firstEmptyIndex, firstEmptyIndex)
+
+			isSuccessful, err := configureVM(context.WithoutCancel(parentCtx), vm, gprox.VirtualMachineOption{Name: "delete", Value: toDelete})
+			if err != nil || !isSuccessful {
+				logger.Error("failed to remove network interface from Proxmox VM after failed creation", "vmid", iface.VMID, "interface_id", iface.ID, "options", toDelete, "error", err)
+
+				return
+			}
+
+			logger.Warn("Removed network interface from Proxmox VM after failed creation", "vmid", iface.VMID, "interface_id", iface.ID, "options", toDelete)
+		}
 
 		o2 := gprox.VirtualMachineOption{
 			Name:  "ipconfig" + strconv.Itoa(firstEmptyIndex),
-			Value: "ip=" + iface.IPAdd,
-		}
-
-		if iface.Gateway != "" {
-			o2.Value = fmt.Sprintf("%s,gw=%s", o2.Value, gatewayIPAddressNoMask)
+			Value: ipConfigValue(&iface),
 		}
 
 		logger.Debug("Configuring network interface on Proxmox VM", "option", o2)
@@ -1497,12 +1750,14 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		isSuccessful, err = configureVM(parentCtx, vm, o2)
 		if err != nil {
 			logger.Error("failed to configure network interface on Proxmox VM", "error", err)
+			removeCard()
 
 			continue
 		}
 
 		if !isSuccessful {
 			logger.Error("failed to configure network interface on Proxmox VM")
+			removeCard()
 
 			continue
 		}
@@ -1516,12 +1771,13 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Error("failed to regenerate cloud-init image on Proxmox VM", "error", err)
 		}
 
-		iface.LocalID = uint(firstEmptyIndex)
-		iface.Status = string(InterfaceStatusReady)
-
-		err = db.UpdateInterface(&iface)
-		if err != nil {
-			logger.Error("failed to update interface status to ready", "interface", iface, "err", err)
+		ok, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreCreating), map[string]any{
+			"local_id": firstEmptyIndex,
+			"status":   string(InterfaceStatusReady),
+		})
+		if err != nil || !ok {
+			logger.Error("failed to set interface to ready, it changed meanwhile or the update failed", "interface_id", iface.ID, "err", err)
+			removeCard()
 
 			continue
 		}
@@ -1579,7 +1835,7 @@ func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
 		t, err := vm.Config(ctx, gprox.VirtualMachineOption{
 			Name:  "delete",
-			Value: fmt.Sprintf("net%d", iface.LocalID),
+			Value: fmt.Sprintf("net%d,ipconfig%d", iface.LocalID, iface.LocalID),
 		})
 
 		cancel()
@@ -1645,8 +1901,8 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusConfiguring))
-		if err != nil {
+		ok, err := db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreConfiguring), map[string]any{"status": string(InterfaceStatusConfiguring)})
+		if err != nil || !ok {
 			logger.Error("failed to update interface status to configuring", "interface", iface, "err", err)
 
 			continue
@@ -1776,7 +2032,7 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Error("failed to regenerate cloud-init image on Proxmox VM", "error", err)
 		}
 
-		err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusReady))
+		_, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusConfiguring), map[string]any{"status": string(InterfaceStatusReady)})
 		if err != nil {
 			logger.Error("failed to update interface status to ready", "interface", iface, "err", err)
 
@@ -1804,10 +2060,26 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			return
 		}
 
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't delete backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
+		}
+
 		slog.Debug("Deleting backup", "id", r.ID)
 
 		if r.Volid == nil {
 			slog.Error("Can't delete backup. Volid is nil", "id", r.ID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -1816,12 +2088,18 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if !ok {
 			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
 
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
 			continue
 		}
 
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -1829,6 +2107,7 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
 		if err != nil {
 			logger.Error("failed to get Proxmox storage", "storage", cBackup.Storage, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -1840,6 +2119,22 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		if err != nil {
 			logger.Error("failed to delete content", "error", err)
+
+			// The request fails only if the backup is known to be gone,
+			// otherwise the error is considered transient.
+			backups, err := getProxmoxStorageBackups(parentCtx, storage, r.VMID)
+			if err == nil && !slices.ContainsFunc(backups, func(b *gprox.StorageContent) bool { return b.Volid == *r.Volid }) {
+				logger.Error("Can't delete backup. Volid not found on storage", "id", r.ID, "volid", *r.Volid)
+
+				err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+				if err != nil {
+					logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+				}
+
+				continue
+			}
+
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -1870,7 +2165,14 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 	}
 }
 
-func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
+func countBackupRequestAttempt(id uint) {
+	err := db.CountBackupRequestAttempt(id, backupRequestMaxAttempts)
+	if err != nil {
+		logger.Error("failed to count backup request attempt", "id", id, "error", err)
+	}
+}
+
+func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) { //nolint:maintidx
 	if parentCtx.Err() != nil {
 		return
 	}
@@ -1889,17 +2191,38 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			return
 		}
 
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't restore backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
+		}
+
 		slog.Debug("Restoring backup", "id", r.ID)
 
 		if r.Volid == nil {
 			slog.Error("Can't restore backup. Volid is nil", "id", r.ID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
-			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
+			logger.Error("Can't restore backup. Not found on cluster resources", "vmid", r.VMID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -1907,13 +2230,15 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
 
 		// The restore replaces the whole VM configuration with the one in the
 		// backup. Cores and RAM are forced to the values in the DB, which is
-		// authoritative for the resource limits.
+		// authoritative for the resource limits, and the description to the
+		// marker, which older backups may lack.
 		v, err := db.GetVMByID(uint64(r.VMID))
 		if err != nil {
 			if errors.Is(err, db.ErrNotFound) {
@@ -1928,6 +2253,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			}
 
 			logger.Error("failed to get VM from DB", "id", r.ID, "vmid", r.VMID, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -1988,6 +2314,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			{Name: "archive", Value: r.Volid},
 			{Name: "cores", Value: v.Cores},
 			{Name: "memory", Value: v.RAM},
+			{Name: "description", Value: vmMarker(v)},
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -1997,6 +2324,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		if err != nil {
 			logger.Error("failed to create new vm", "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2014,6 +2342,12 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			logger.Error("failed to restore backup", "id", r.ID, "vmid", r.VMID, "error", err)
 
 			err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreFailed)
+			if errors.Is(err, errRestoredNetsNotReconciled) {
+				logger.Error("failed to reconcile network cards after failed restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
+
+				continue
+			}
+
 			if err != nil {
 				logger.Error("failed to reconcile VM after failed restore", "id", r.ID, "vmid", r.VMID, "error", err)
 			}
@@ -2029,6 +2363,12 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		// The reconciliation must happen before the request is marked as
 		// completed: a VM with a pending restore request can't be started.
 		err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreSucceeded)
+		if errors.Is(err, errRestoredNetsNotReconciled) {
+			logger.Error("failed to reconcile network cards after restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
+
+			continue
+		}
+
 		if err != nil {
 			logger.Error("failed to reconcile VM after restore, setting it to pre-configuring", "id", r.ID, "vmid", r.VMID, "error", err)
 
@@ -2054,6 +2394,8 @@ const (
 	restoreFailed
 )
 
+var errRestoredNetsNotReconciled = errors.New("network cards not reconciled after restore")
+
 // reconcileVMAfterRestore aligns the DB row and the Proxmox VM after a restore
 // (successful or not). Cores and RAM in the DB are authoritative: if the VM in
 // Proxmox does not match, the VM is set to 'pre-configuring' so that
@@ -2068,6 +2410,11 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	v, err := db.GetVMByID(vmID)
 	if err != nil {
 		return fmt.Errorf("failed to get VM %d from DB: %w", vmID, err)
+	}
+
+	err = reconcileRestoredNets(parentCtx, vm, vmID)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRestoredNetsNotReconciled, err)
 	}
 
 	realCores := vm.VirtualMachineConfig.Cores
@@ -2090,6 +2437,110 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	}
 
 	return reconcileRestoredDisk(vm, v, outcome)
+}
+
+// reconcileRestoredNets keeps only the cards that match a ready interface row
+func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, vmID uint64) error {
+	ifaces, err := db.GetInterfacesByVMID(vmID)
+	if err != nil {
+		return fmt.Errorf("failed to get interfaces of VM %d: %w", vmID, err)
+	}
+
+	netNames := make(map[uint]string)
+
+	for _, iface := range ifaces {
+		if _, ok := netNames[iface.VNetID]; ok {
+			continue
+		}
+
+		n, err := db.GetNetByID(iface.VNetID)
+		if err != nil {
+			return fmt.Errorf("failed to get net %d: %w", iface.VNetID, err)
+		}
+
+		netNames[iface.VNetID] = n.Name
+	}
+
+	keptCards := make(map[string]bool)
+	keptIfaces := make(map[uint]bool)
+
+	for key, value := range vm.VirtualMachineConfig.Nets {
+		bridge, tag := "", ""
+
+		for part := range strings.SplitSeq(value, ",") {
+			if b, found := strings.CutPrefix(part, "bridge="); found {
+				bridge = b
+			} else if t, found := strings.CutPrefix(part, "tag="); found {
+				tag = t
+			}
+		}
+
+		ipconfig := vm.VirtualMachineConfig.IPConfigs["ipconfig"+strings.TrimPrefix(key, "net")]
+
+		i := slices.IndexFunc(ifaces, func(iface db.Interface) bool {
+			wantTag := ""
+			if iface.VlanTag != 0 {
+				wantTag = strconv.FormatUint(uint64(iface.VlanTag), 10)
+			}
+
+			return key == fmt.Sprintf("net%d", iface.LocalID) &&
+				iface.Status == string(InterfaceStatusReady) &&
+				bridge == netNames[iface.VNetID] &&
+				tag == wantTag &&
+				ipconfig == ipConfigValue(&iface)
+		})
+		if i != -1 {
+			keptCards[key] = true
+			keptIfaces[ifaces[i].ID] = true
+		}
+	}
+
+	var toDelete []string
+
+	for key := range vm.VirtualMachineConfig.Nets {
+		if !keptCards[key] {
+			toDelete = append(toDelete, key)
+		}
+	}
+
+	for key := range vm.VirtualMachineConfig.IPConfigs {
+		if !keptCards["net"+strings.TrimPrefix(key, "ipconfig")] {
+			toDelete = append(toDelete, key)
+		}
+	}
+
+	if len(toDelete) > 0 {
+		slices.Sort(toDelete)
+		logger.Warn("Removing network cards not declared by Sasso after restore", "vmid", vmID, "options", toDelete)
+
+		isSuccessful, err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "delete", Value: strings.Join(toDelete, ",")})
+		if err != nil {
+			return fmt.Errorf("failed to remove network cards of VM %d: %w", vmID, err)
+		}
+
+		if !isSuccessful {
+			return fmt.Errorf("failed to remove network cards of VM %d", vmID)
+		}
+	}
+
+	for _, iface := range ifaces {
+		switch {
+		case keptIfaces[iface.ID] || iface.Status == string(InterfaceStatusPreCreating):
+		case iface.Status == string(InterfaceStatusPreDeleting) || iface.Status == string(InterfaceStatusDeleting):
+			// deleteInterfaces would delete the card now at its stale LocalID
+			err = db.DeleteInterfaceByID(iface.ID)
+			if err != nil {
+				return fmt.Errorf("failed to delete interface %d: %w", iface.ID, err)
+			}
+		default:
+			_, err = db.UpdateInterfaceIfStatus(iface.ID, iface.Status, map[string]any{"status": string(InterfaceStatusPreCreating)})
+			if err != nil {
+				return fmt.Errorf("failed to set interface %d to pre-creating: %w", iface.ID, err)
+			}
+		}
+	}
+
+	return nil
 }
 
 // reconcileRestoredDisk applies the disk policy after a restore: the disk
@@ -2151,11 +2602,27 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			return
 		}
 
+		if time.Since(r.CreatedAt) > backupRequestMaxAge {
+			logger.Error("Can't create backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
+
+			continue
+		}
+
 		slog.Debug("Creating backup", "id", r.ID)
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
-			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
+			logger.Error("Can't create backup. Not found on cluster resources", "vmid", r.VMID)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -2163,6 +2630,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
 			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2170,6 +2638,11 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		notes, err := generateBackNotes(r.Name, r.Notes, r.OwnerID, r.OwnerType)
 		if err != nil {
 			logger.Error("failed to generate backup notes", "error", err)
+
+			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
+			if err != nil {
+				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
+			}
 
 			continue
 		}
@@ -2188,6 +2661,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 
 		if err != nil {
 			slog.Error("failed to create vzdump", "error", err)
+			countBackupRequestAttempt(r.ID)
 
 			continue
 		}
@@ -2226,47 +2700,6 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 	logger.Debug("Configuring SSH keys in worker")
 
 	states := []string{string(VMStatusStopped), string(VMStatusRunning), string(VMStatusPaused)}
-
-	// ----------------- START -----------------
-
-	// Notes: This optimization does not work. The scenario is the following:
-	// A VM is being created. The worker is therefore stuck in createVMs function
-	// From the UI multiple VMs are created. So the creation date in the DB is Now()
-	// The first VM finishes creation and the worker starts configuring SSH keys.
-	// Updates the SSH keys and put the lastConfigureSSHKeysTime to Now() + few seconds
-	// The worker does a cycle and creates the other VMs in proxmox.
-	// Now the VMs should be configured with the SSH keys but the worker thinks
-	//	that there is no need to configure SSH keys because there is no new SSH key
-	// or VM (the creation date of the VMs is before lastConfigureSSHKeysTime)
-
-	// This is related to https://github.com/samuelemusiani/sasso/issues/302
-
-	// ssht := db.GetLastSSHKeyUpdate()
-
-	// vmt, err := db.GetTimeOfLastCreatedVMWithStates(states)
-	// if err != nil {
-	// 	logger.Error("failed to get time of last created VM with states", "error", err)
-	//
-	// 	return
-	// }
-
-	// groupt := db.GetLastUserGroupUpdate()
-
-	// // Every 6 hours we force a reconfiguration of SSH keys
-	// if !lastConfigureSSHKeysTime.Before(time.Now().Add(-6*time.Hour)) &&
-	// 	lastConfigureSSHKeysTime.After(ssht) &&
-	// 	lastConfigureSSHKeysTime.After(vmt) &&
-	// 	lastConfigureSSHKeysTime.After(groupt) {
-	// 	logger.Debug("No need to configure SSH keys. No new SSH keys or VMs")
-	//
-	// 	return
-	// }
-
-	// ----------------- END -------------------
-
-	// TODO: We could optimize this further by checking why the ssh keys table
-	// changed and only updating the VMs of the users that have changes (unless
-	// global keys changed)
 
 	vms, err := db.GetVMsWithStates(states)
 	if err != nil {
@@ -2332,12 +2765,15 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 			Name:  "sshkeys",
 			Value: cloudInitKeys,
 		}
+		if cloudInitKeys == "" {
+			sshOption = gprox.VirtualMachineOption{Name: "delete", Value: "sshkeys"}
+		}
 
 		isSuccessful, err := configureVM(parentCtx, vm, sshOption)
 		if err != nil {
 			logger.Error("failed to set ssh keys on VM", "vmid", v.ID, "err", err)
 
-			return
+			continue
 		}
 
 		logger.Debug("Task finished", "isSuccessful", isSuccessful)
@@ -2393,7 +2829,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 	}
 
 	for _, v := range vms {
-		notifications, err := db.GetVMExpirationNotificationsByVMID(v.ID)
+		notifications, err := db.GetVMExpirationNotifications(v.ID, v.LifeTime)
 		if err != nil {
 			logger.Error("failed to get VM expiration notifications for VM", "vmid", v.ID, "error", err)
 
@@ -2403,10 +2839,14 @@ func enforceVMLifetimes(parentCtx context.Context) {
 		switch {
 		case v.LifeTime.Before(time.Now().Add(-7 * 24 * time.Hour)):
 			// The VM expired more than 7 days ago, we delete it
-			err := deleteVMBypass(v.ID)
+			updated, err := db.UpdateVMStatusIfLifeTime(v.ID, v.LifeTime, string(VMStatusPreDeleting))
 			if err != nil {
 				logger.Error("failed to delete expired VM", "vmid", v.ID, "error", err)
 
+				continue
+			}
+
+			if !updated {
 				continue
 			}
 
@@ -2432,7 +2872,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				}
 
 				// We use the 0 days_before to indicate that the VM has expired
-				_, err = db.NewVMExpirationNotification(v.ID, 0)
+				_, err = db.NewVMExpirationNotification(v.ID, 0, v.LifeTime)
 				if err != nil {
 					logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", 0, "error", err)
 				}
@@ -2441,7 +2881,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			}
 
 			lastTimeFailed, exists := vmFailedChangeStatus[v.ID]
-			if exists && lastTimeFailed.After(time.Now().Add(-30*time.Hour)) {
+			if exists && lastTimeFailed.After(time.Now().Add(-time.Hour)) {
 				// We failed to stop the VM less than an hour ago, we skip it
 				continue
 			}
@@ -2449,7 +2889,12 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			// The VM expired, but less than 7 days ago, we send the last notification
 			// and stop the VM if it is running
 			if v.Status != string(VMStatusStopped) {
-				err := changeVMStatusBypass(parentCtx, v.ID, "stop")
+				current, err := db.GetVMByID(v.ID)
+				if err != nil || !current.LifeTime.Equal(v.LifeTime) {
+					continue
+				}
+
+				err = changeVMStatusBypass(parentCtx, v.ID, "stop")
 				if err != nil {
 					vmFailedChangeStatus[v.ID] = time.Now()
 					logger.Error("failed to stop expired VM", "vmid", v.ID, "error", err)
@@ -2469,7 +2914,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 			}
 
 			// We use the 0 days_before to indicate that the VM has expired
-			_, err = db.NewVMExpirationNotification(v.ID, 0)
+			_, err = db.NewVMExpirationNotification(v.ID, 0, v.LifeTime)
 			if err != nil {
 				logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", 0, "error", err)
 			}
@@ -2493,7 +2938,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 						continue
 					}
 
-					_, err = db.NewVMExpirationNotification(v.ID, uint(i))
+					_, err = db.NewVMExpirationNotification(v.ID, uint(i), v.LifeTime)
 					if err != nil {
 						logger.Error("failed to create VM expiration notification", "vmid", v.ID, "days_before", i, "error", err)
 					}

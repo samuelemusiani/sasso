@@ -15,12 +15,15 @@ type Config struct {
 	Notifications Notifications `toml:"notifications"`
 	PortForwards  PortForwards  `toml:"port_forwards"`
 	Limits        Limits        `toml:"limits"`
+	Network       Network       `toml:"network"`
+	Wireguard     Wireguard     `toml:"wireguard"`
 }
 
 type Server struct {
 	Bind            string        `toml:"bind"`
 	LogRequests     bool          `toml:"log_requests"`
 	ShutdownTimeout time.Duration `toml:"shutdown_timeout"`
+	TrustedProxies  []string      `toml:"trusted_proxies"`
 }
 
 type Database struct {
@@ -82,6 +85,8 @@ type Notifications struct {
 	RateLimits   bool `toml:"rate_limits"`
 	MaxPerDay    uint `toml:"max_per_day"`
 	MaxPerMinute uint `toml:"max_per_minute"`
+	// Daily budget of each recipient, within the global limits above
+	MaxPerUserPerDay uint `toml:"max_per_user_per_day"`
 
 	Email Email `toml:"email"`
 }
@@ -99,10 +104,28 @@ type PortForwards struct {
 	PublicIP string `toml:"public_ip"`
 }
 
+type Network struct {
+	UsableSubnet    string `toml:"usable_subnet"`
+	NewSubnetPrefix int    `toml:"new_subnet_prefix"`
+}
+
+// Wireguard describes the WireGuard server of the VPN service. It is used to
+// allocate the address of new peers and to build their configuration file.
+type Wireguard struct {
+	PublicKey string `toml:"public_key"`
+	Endpoint  string `toml:"endpoint"`
+	VPNSubnet string `toml:"vpn_subnet"`
+	// ListenPort is the port the interface listens on. Zero means the port of
+	// Endpoint.
+	ListenPort uint16 `toml:"listen_port"`
+}
+
 type Limits struct {
 	MaxGroupsPerUser             uint `toml:"max_groups_per_user"`
 	MaxWireguardProfilesPerUser  uint `toml:"max_wireguard_profiles_per_user"`
 	MaxPendingInvitationsPerUser uint `toml:"max_pending_invitations_per_user"`
+	MaxSSHKeysPerUser            uint `toml:"max_ssh_keys_per_user"`
+	MaxTelegramBotsPerUser       uint `toml:"max_telegram_bots_per_user"`
 
 	NewUser NewUserLimits `toml:"new_user"`
 }

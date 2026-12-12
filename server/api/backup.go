@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
+	"samuelemusiani/sasso/server/db"
 	"samuelemusiani/sasso/server/proxmox"
 )
 
@@ -51,12 +52,6 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
 	vm := mustGetVMFromContext(r)
 
-	if vm.LifeTime.Before(time.Now()) {
-		http.Error(w, "Cannot restore backup in expired VM", http.StatusConflict)
-
-		return
-	}
-
 	m := getVMMutex(uint(vm.ID))
 
 	m.Lock()
@@ -76,7 +71,22 @@ func restoreBackup(w http.ResponseWriter, r *http.Request) {
 		groupID = &tmp
 	}
 
-	if vm.Status != string(proxmox.VMStatusStopped) {
+	// The VM in the context was read before the lock
+	current, err := db.GetVMByID(vm.ID)
+	if err != nil {
+		logger.Error("Failed to read VM for restore", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to restore backup", http.StatusInternalServerError)
+
+		return
+	}
+
+	if current.LifeTime.Before(time.Now()) {
+		http.Error(w, "Cannot restore backup in expired VM", http.StatusConflict)
+
+		return
+	}
+
+	if current.Status != string(proxmox.VMStatusStopped) {
 		http.Error(w, "VM must be stopped to restore a backup", http.StatusBadRequest)
 
 		return
@@ -186,6 +196,10 @@ func createBackup(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Backup name too long", http.StatusBadRequest)
 
 			return
+		case errors.Is(err, proxmox.ErrBackupNameInvalid):
+			http.Error(w, "Backup name can only contain letters, digits, spaces, '.', '_' and '-'", http.StatusBadRequest)
+
+			return
 		case errors.Is(err, proxmox.ErrBackupNotesTooLong):
 			http.Error(w, "Backup notes too long", http.StatusBadRequest)
 
@@ -236,6 +250,11 @@ func deleteBackup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	backupid := chi.URLParam(r, "backupid")
+
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
 
 	id, err := proxmox.DeleteBackup(r.Context(), userID, groupID, vm.ID, backupid, vm.CreatedAt)
 	if err != nil {
@@ -348,7 +367,14 @@ func getBackupRequest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if mustGetVMFromContext(r).OwnerType == "Group" {
+	vm := mustGetVMFromContext(r)
+	if bkr.VMID != uint(vm.ID) {
+		http.Error(w, "Backup request not found", http.StatusNotFound)
+
+		return
+	}
+
+	if vm.OwnerType == "Group" {
 		if bkr.OwnerType != "Group" || bkr.OwnerID != mustGetGroupIDFromContext(r) {
 			http.Error(w, "Backup request not found", http.StatusNotFound)
 
@@ -379,6 +405,12 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 	userID := mustGetUserIDFromContext(r)
 	vm := mustGetVMFromContext(r)
 
+	if vm.LifeTime.Before(time.Now()) {
+		http.Error(w, "Cannot protect backup in expired VM", http.StatusConflict)
+
+		return
+	}
+
 	if vm.OwnerType == "Group" {
 		role := mustGetUserRoleInGroupFromContext(r)
 		if role == "member" {
@@ -399,6 +431,11 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
+
 	protected, err := proxmox.ProtectBackup(r.Context(), uint64(userID), vm.ID, backupid, vm.CreatedAt, reqBody.Protected)
 	if err != nil {
 		switch {
@@ -408,6 +445,10 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 			return
 		case errors.Is(err, proxmox.ErrMaxProtectedBackupsReached):
 			http.Error(w, "Max protected backups reached", http.StatusBadRequest)
+
+			return
+		case errors.Is(err, proxmox.ErrPendingBackupRequest):
+			http.Error(w, "There is already a pending backup request for this backup", http.StatusBadRequest)
 
 			return
 		case errors.Is(err, proxmox.ErrInvalidVMState):

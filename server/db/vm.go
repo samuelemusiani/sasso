@@ -19,7 +19,7 @@ type VM struct {
 	Notes    string `gorm:"type:text;not null;default:''"`
 	Cores    uint   `gorm:"not null;default:1"`
 	RAM      uint   `gorm:"not null;default:1024"`
-	Disk     uint   `gorm:"not null;default:4"`
+	Disk     uint   `gorm:"not null"`
 	Template string `gorm:"not null"`
 
 	LifeTime time.Time `gorm:"not null"`
@@ -39,19 +39,10 @@ type Resources struct {
 	Disk  uint `gorm:"not null"`
 }
 
-func initVMs() error {
-	err := db.AutoMigrate(&VM{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate VMs table: %w", err)
-	}
-
-	return nil
-}
-
 func GetVMsByUserID(userID uint) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{OwnerID: userID, OwnerType: "User"}).Find(&vms)
+	result := db.Where("owner_id = ? AND owner_type = ?", userID, "User").Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs by user ID: %w", result.Error)
 	}
@@ -62,7 +53,7 @@ func GetVMsByUserID(userID uint) ([]VM, error) {
 func GetVMsByGroupID(groupID uint) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{OwnerID: groupID, OwnerType: "Group"}).Find(&vms)
+	result := db.Where("owner_id = ? AND owner_type = ?", groupID, "Group").Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs by group ID: %w", result.Error)
 	}
@@ -82,7 +73,7 @@ func ExistsVMWithGroupIDAndName(groupID uint, name string) (bool, error) {
 func existsVMWithOwnerIDAndName(ownerID uint, ownerType, name string) (bool, error) {
 	var count int64
 
-	result := db.Model(&VM{}).Where(&VM{OwnerID: ownerID, OwnerType: ownerType, Name: name}).
+	result := db.Model(&VM{}).Where("owner_id = ? AND owner_type = ? AND name = ?", ownerID, ownerType, name).
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check existence of VM by owner ID and name: %w", result.Error)
@@ -188,17 +179,25 @@ func GetVMByID(vmID uint64) (*VM, error) {
 	return &vm, nil
 }
 
+// DeleteVMByID deletes the VM row together with its backup requests.
 func DeleteVMByID(vmID uint64) error {
-	result := db.Delete(&VM{}, vmID)
-	if result.Error != nil {
-		return fmt.Errorf("failed to delete VM by ID: %w", result.Error)
-	}
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Where("vm_id = ?", vmID).Delete(&BackupRequest{}).Error
+		if err != nil {
+			return fmt.Errorf("failed to delete backup requests of VM: %w", err)
+		}
 
-	if result.RowsAffected == 0 {
-		return ErrNotFound
-	}
+		result := tx.Delete(&VM{}, vmID)
+		if result.Error != nil {
+			return fmt.Errorf("failed to delete VM by ID: %w", result.Error)
+		}
 
-	return nil
+		if result.RowsAffected == 0 {
+			return ErrNotFound
+		}
+
+		return nil
+	})
 }
 
 func UpdateVMStatus(vmID uint64, status string) error {
@@ -212,6 +211,24 @@ func UpdateVMStatus(vmID uint64, status string) error {
 	}
 
 	return nil
+}
+
+func UpdateVMStatusIfStatus(vmID uint64, fromStatus, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).Update("status", status)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func UpdateVMStatusIfLifeTime(vmID uint64, lifeTime time.Time, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND life_time = ?", vmID, lifeTime).Update("status", status)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
 }
 
 func UpdateVMResources(vmID uint64, cores, ram, disk uint) error {
@@ -314,7 +331,7 @@ func GetVMByGroupIDAndVMID(groupID uint, vmID uint64) (*VM, error) {
 func getVMByOwnerIDAndVMID(ownerID uint, ownerType string, vmID uint64) (*VM, error) {
 	var vm VM
 
-	result := db.Where(&VM{OwnerID: ownerID, OwnerType: ownerType, ID: vmID}).First(&vm)
+	result := db.Where("owner_id = ? AND owner_type = ? AND id = ?", ownerID, ownerType, vmID).First(&vm)
 	if result.Error != nil {
 		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
 			return nil, ErrNotFound
@@ -329,7 +346,7 @@ func getVMByOwnerIDAndVMID(ownerID uint, ownerType string, vmID uint64) (*VM, er
 func GetVMsWithStatus(status string) ([]VM, error) {
 	var vms []VM
 
-	result := db.Where(&VM{Status: status}).Find(&vms)
+	result := db.Where("status = ?", status).Find(&vms)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get VMs with status: %w", result.Error)
 	}
@@ -346,28 +363,6 @@ func GetVMsWithStates(states []string) ([]VM, error) {
 	}
 
 	return vms, nil
-}
-
-func GetTimeOfLastCreatedVMWithStates(states []string) (time.Time, error) {
-	var vm VM
-
-	result := db.Where("status IN ?", states).
-		Order("created_at DESC").
-		Limit(1).
-		First(&vm)
-	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			return time.Time{}, nil // No VMs found with the specified states
-		}
-
-		return time.Time{}, fmt.Errorf("failed to get time of last created VM with states: %w", result.Error)
-	}
-
-	return vm.CreatedAt, nil
-}
-
-func GetAllActiveVMs() ([]VM, error) {
-	return GetVMsWithStates([]string{"running", "stopped", "paused"})
 }
 
 func GetAllActiveVMsWithUnknown() ([]VM, error) {
@@ -387,7 +382,7 @@ func getVMResourcesByOwner(ownerID uint, ownerType string) (Resources, error) {
 
 	err := db.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType}).Scan(&result).Error
+		Where("owner_id = ? AND owner_type = ?", ownerID, ownerType).Scan(&result).Error
 	if err != nil {
 		return Resources{}, fmt.Errorf("failed to get VM resources by owner: %w", err)
 	}
@@ -408,7 +403,7 @@ func getResourcesActiveVMsByOwner(ownerID uint, ownerType string) (Resources, er
 
 	err := db.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType, Status: "running"}).Scan(&result).Error
+		Where("owner_id = ? AND owner_type = ? AND status = ?", ownerID, ownerType, "running").Scan(&result).Error
 	if err != nil {
 		return Resources{}, fmt.Errorf("failed to get resources of active VMs by owner: %w", err)
 	}
@@ -433,17 +428,6 @@ func CountVMsWithStates() ([]StatusCount, error) {
 	}
 
 	return counts, nil
-}
-
-func GetVMsWithLifetimesLessThan(t time.Time) ([]VM, error) {
-	var vms []VM
-
-	result := db.Where("life_time < ?", t).Find(&vms)
-	if result.Error != nil {
-		return nil, fmt.Errorf("failed to get VMs with lifetimes less than: %w", result.Error)
-	}
-
-	return vms, nil
 }
 
 func GetVMsWithLifetimesLessThanAndStatusIN(t time.Time, states []string) ([]VM, error) {
@@ -491,15 +475,13 @@ func UpdateVMLifetime(vmID uint64, newLifetime time.Time) error {
 			return ErrInsufficientResources
 		}
 
-		vm.LifeTime = newLifetime
+		res := tx.Model(&VM{}).Where("id = ?", vmID).Update("life_time", newLifetime)
+		if res.Error != nil {
+			return fmt.Errorf("failed to update VM lifetime: %w", res.Error)
+		}
 
-		err = tx.Save(&vm).Error
-		if err != nil {
-			if errors.Is(err, gorm.ErrRecordNotFound) {
-				return ErrNotFound
-			}
-
-			return fmt.Errorf("failed to save VM: %w", err)
+		if res.RowsAffected == 0 {
+			return ErrNotFound
 		}
 
 		return nil
@@ -518,7 +500,7 @@ func getAllVMsIDsByOwner(ownerID uint, ownerType string) ([]uint, error) {
 	var ids []uint
 
 	err := db.Model(&VM{}).
-		Where(&VM{OwnerID: ownerID, OwnerType: ownerType}).
+		Where("owner_id = ? AND owner_type = ?", ownerID, ownerType).
 		Pluck("id", &ids).Error
 	if err != nil {
 		return nil, fmt.Errorf("failed to get all VM IDs by owner: %w", err)
@@ -531,21 +513,16 @@ type VMExpirationNotification struct {
 	ID         uint64 `gorm:"primaryKey"`
 	VMID       uint64 `gorm:"not null;index"`
 	DaysBefore uint   `gorm:"not null"`
+	// LifeTime is the VM lifetime this notification was written for. After a
+	// renewal the old rows no longer match and are ignored.
+	LifeTime time.Time
 }
 
-func initVMExpirationNotifications() error {
-	err := db.AutoMigrate(&VMExpirationNotification{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate VMExpirationNotifications table: %w", err)
-	}
-
-	return nil
-}
-
-func NewVMExpirationNotification(vmID uint64, daysBefore uint) (*VMExpirationNotification, error) {
+func NewVMExpirationNotification(vmID uint64, daysBefore uint, lifeTime time.Time) (*VMExpirationNotification, error) {
 	notification := &VMExpirationNotification{
 		VMID:       vmID,
 		DaysBefore: daysBefore,
+		LifeTime:   lifeTime,
 	}
 
 	result := db.Create(notification)
@@ -556,16 +533,14 @@ func NewVMExpirationNotification(vmID uint64, daysBefore uint) (*VMExpirationNot
 	return notification, nil
 }
 
-func GetVMExpirationNotificationsByVMID(vmID uint64) ([]VMExpirationNotification, error) {
+// GetVMExpirationNotifications returns the notifications of the VM written for
+// the given lifetime.
+func GetVMExpirationNotifications(vmID uint64, lifeTime time.Time) ([]VMExpirationNotification, error) {
 	var notifications []VMExpirationNotification
 
-	result := db.Model(&VMExpirationNotification{VMID: vmID}).Find(&notifications)
+	result := db.Where("vm_id = ? AND life_time = ?", vmID, lifeTime).Find(&notifications)
 	if result.Error != nil {
-		if errors.Is(result.Error, gorm.ErrRecordNotFound) {
-			return nil, ErrNotFound
-		}
-
-		return nil, fmt.Errorf("failed to get VM expiration notifications by VM ID: %w", result.Error)
+		return nil, fmt.Errorf("failed to get VM expiration notifications: %w", result.Error)
 	}
 
 	return notifications, nil
@@ -574,7 +549,7 @@ func GetVMExpirationNotificationsByVMID(vmID uint64) ([]VMExpirationNotification
 func CountGroupVMs(groupID uint) (int64, error) {
 	var count int64
 
-	result := db.Model(&VM{}).Where(&VM{OwnerID: groupID, OwnerType: "Group"}).Count(&count)
+	result := db.Model(&VM{}).Where("owner_id = ? AND owner_type = ?", groupID, "Group").Count(&count)
 	if result.Error != nil {
 		return 0, fmt.Errorf("failed to count group VMs: %w", result.Error)
 	}

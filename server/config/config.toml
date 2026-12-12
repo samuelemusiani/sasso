@@ -4,11 +4,15 @@
 bind = ":8080"
 log_requests = true
 shutdown_timeout = "30s"
+# CIDRs of reverse proxies whose X-Forwarded-For is trusted, e.g. ["127.0.0.1/32", "::1/128"]
+trusted_proxies = []
 
 [private_server]
 bind = ":8081"
 log_requests = false
 shutdown_timeout = "30s"
+# CIDRs of reverse proxies whose X-Forwarded-For is trusted, e.g. ["127.0.0.1/32", "::1/128"]
+trusted_proxies = []
 
 [database]
 user = "user"
@@ -23,13 +27,14 @@ port = 5432
 # or provide a path to a file containing the key.
 # If the file does not exist, it will be created.
 
-# The key must be in base64 format.
-#key = "c2VjcmV0"
+# The key must be in base64 format and decode to at least 32 bytes.
+#key = "<output of: openssl rand -base64 64>"
 path = "./secrets.key"
 
 # In order for the gateway and vpn service to retrieve information, they
-# need to share a secret with the server.
-internal_secret = "supersegreto"
+# need to share a secret with the server. At least 32 bytes; the server
+# refuses this sample value. Generate one with: openssl rand -base64 48
+internal_secret = "change-me-to-a-random-value-of-at-least-32-bytes"
 
 [proxmox]
 # Proxmox URL
@@ -85,6 +90,7 @@ enabled = true
 rate_limits = true # Enable rate limiting on notifications
 max_per_day = 1000 # To avoid hitting email provider limits
 max_per_minute = 20 # To avoid single bursts
+max_per_user_per_day = 100 # Share of max_per_day each recipient can use
 
 [notifications.email]
 enabled = true
@@ -101,6 +107,26 @@ public_ip = "1.2.3.4"
 min_port = 20000
 max_port = 40000
 
+[network]
+# usable_subnet is the address block where the subnets for new nets are taken
+# from. Each new subnet has the new_subnet_prefix prefix length. 
+usable_subnet = "10.254.0.0/16"
+new_subnet_prefix = 29
+
+[wireguard]
+# Public key of the WireGuard interface of the VPN service
+public_key = "qjYzM9d9hoaw1L5sDk7DjjdNcfX0UVrkoF7Vuztzajw="
+# Public endpoint (host:port) the peers connect to
+endpoint = "130.136.201.124:51820"
+# Subnet of the VPN. The address of each new peer is taken from it. The last
+# usable address is reserved for the VPN service. Changing it does not move
+# existing peers.
+vpn_subnet = "10.253.0.0/24"
+# Port the WireGuard interface of the VPN service listens on. Set it only if
+# it differs from the port of the endpoint (NAT or port forward in front of
+# the VPN service).
+# listen_port = 51820
+
 [limits]
 # Maximum number of groups a user can own
 max_groups_per_user = 20
@@ -108,6 +134,10 @@ max_groups_per_user = 20
 max_wireguard_profiles_per_user = 2
 # Maximum number of pending group invitations a user can have sent
 max_pending_invitations_per_user = 30
+# Maximum number of personal SSH keys per user
+max_ssh_keys_per_user = 10
+# Maximum number of Telegram bots per user
+max_telegram_bots_per_user = 5
 
 # Limits given to a user when the account is created. An admin can change
 # them per user afterwards.

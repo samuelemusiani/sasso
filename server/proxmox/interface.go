@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"errors"
+	"net/netip"
 	"slices"
 	"sync"
 
@@ -24,6 +25,7 @@ var (
 	ErrInterfaceNotFound      = errors.New("interface not found")
 	ErrInvalidInterfaceConfig = errors.New("invalid interface configuration")
 	ErrMaxNumberOfInterfaces  = errors.New("maximum number of interfaces reached for this VM")
+	ErrInvalidInterfaceState  = errors.New("interface is not in a valid state for this operation")
 
 	InterfaceNumberMutex = sync.Mutex{}
 
@@ -81,8 +83,12 @@ func NewInterface(vmid uint, vnetID uint, vlanTag uint16, ipAdd string, gateway 
 		return nil, ErrMaxNumberOfInterfaces
 	}
 
-	iface, err := db.NewInterface(vmid, vnetID, vlanTag, ipAdd, gateway, string(InterfaceStatusPreCreating))
+	iface, err := db.NewInterface(vmid, vnetID, vlanTag, ipAdd, gateway, string(InterfaceStatusPreCreating), string(VNetStatusReady))
 	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) || errors.Is(err, db.ErrNotFound) {
+			return nil, ErrVNetNotReady
+		}
+
 		logger.Error("Failed to create new interface", "error", err)
 
 		return nil, err
@@ -128,6 +134,18 @@ func DeleteInterface(id uint) error {
 		return ErrInvalidVMState
 	}
 
+	// A row that never got a card is deleted here: its LocalID names no card
+	deleted, err := db.DeleteInterfaceIfStatus(id, string(InterfaceStatusPreCreating))
+	if err != nil {
+		logger.Error("Failed to delete interface", "interfaceID", id, "error", err)
+
+		return err
+	}
+
+	if deleted {
+		return nil
+	}
+
 	err = db.UpdateInterfaceStatus(id, string(InterfaceStatusPreDeleting))
 	if err != nil {
 		logger.Error("Failed to set interface status to pre-deleting", "interfaceID", id, "error", err)
@@ -150,14 +168,41 @@ func UpdateInterface(iface *Interface) error {
 		return err
 	}
 
+	vm, err := db.GetVMByID(uint64(dbIface.VMID))
+	if err != nil {
+		logger.Error("Failed to get VM by ID", "VMID", dbIface.VMID, "error", err)
+
+		return err
+	}
+
+	if !slices.Contains(goodVMStatesForInterfacesManipulation, VMStatus(vm.Status)) {
+		logger.Error("VM is not in a valid state to update an interface", "VMID", dbIface.VMID, "status", vm.Status)
+
+		return ErrInvalidVMState
+	}
+
+	if InterfaceStatus(dbIface.Status) != InterfaceStatusReady {
+		logger.Error("Interface is not in a valid state to be updated", "interfaceID", iface.ID, "status", dbIface.Status)
+
+		return ErrInvalidInterfaceState
+	}
+
 	dbIface.VNetID = iface.VNetID
 	dbIface.VlanTag = iface.VlanTag
 	dbIface.IPAdd = iface.IPAdd
 	dbIface.Gateway = iface.Gateway
 	dbIface.Status = string(InterfaceStatusPreConfiguring)
 
-	err = db.UpdateInterface(dbIface)
+	err = db.UpdateInterfaceIfNetStatus(dbIface, string(InterfaceStatusReady), string(VNetStatusReady))
 	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) || errors.Is(err, db.ErrNotFound) {
+			return ErrVNetNotReady
+		}
+
+		if errors.Is(err, db.ErrInterfaceStatusChanged) {
+			return ErrInvalidInterfaceState
+		}
+
 		logger.Error("Failed to update interface", "interfaceID", iface.ID, "error", err)
 
 		return err
@@ -171,10 +216,13 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 		return errors.New("vlan_tag must be 0 for non-vlan-aware vnets")
 	}
 
-	reqIPAdd := ipaddr.NewIPAddressString(iface.IPAdd)
+	if iface.VlanTag > 4094 {
+		return errors.New("vlan_tag must be between 0 (untagged) and 4094")
+	}
 
-	if !reqIPAdd.IsPrefixed() {
-		return errors.New("ip_add must have a subnet mask")
+	prefix, err := netip.ParsePrefix(iface.IPAdd)
+	if err != nil || !prefix.Addr().Is4() || prefix.Bits() < 8 {
+		return errors.New("ip_add must be an IPv4 address with a prefix length between 8 and 32")
 	}
 
 	if iface.Gateway == "" {
@@ -182,6 +230,13 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 	}
 
 	// Gateway checks
+
+	gw, err := netip.ParseAddr(iface.Gateway)
+	if err != nil || !gw.Is4() {
+		return errors.New("gateway must be an IPv4 address without a subnet mask")
+	}
+
+	reqIPAdd := ipaddr.NewIPAddressString(iface.IPAdd)
 
 	zero, err := reqIPAdd.GetAddress().ToZeroHost()
 	if err != nil {
@@ -191,10 +246,6 @@ func InterfacesChecks(net *db.Net, iface *Interface) error {
 	reqGateway := ipaddr.NewIPAddressString(iface.Gateway).GetAddress()
 	if !zero.PrefixContains(reqGateway) {
 		return errors.New("gateway must be within ip subnet")
-	}
-
-	if reqGateway.IsPrefixed() {
-		return errors.New("gateway must not have a subnet mask")
 	}
 
 	host, err := reqIPAdd.ToHostAddress()

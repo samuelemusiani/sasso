@@ -31,16 +31,6 @@ type Interface struct {
 	GroupRole string `gorm:"->;-:migration"` // Role of the user in the group
 }
 
-func initInterfaces() error {
-	if err := db.AutoMigrate(&Interface{}); err != nil {
-		return fmt.Errorf("failed to migrate interfaces table: %w", err)
-	}
-
-	logger.Debug("Interfaces table migrated successfully")
-
-	return nil
-}
-
 func GetInterfaceByID(id uint) (*Interface, error) {
 	var iface Interface
 	if err := db.First(&iface, id).Error; err != nil {
@@ -72,7 +62,7 @@ func GetInterfacesWithStatus(status string) ([]Interface, error) {
 	return ifaces, nil
 }
 
-func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway string, status string) (*Interface, error) {
+func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway string, status string, netStatus string) (*Interface, error) {
 	iface := &Interface{
 		VMID:    vmID,
 		VNetID:  vNetID,
@@ -82,17 +72,82 @@ func NewInterface(vmID uint, vNetID uint, vlanTag uint16, ipAdd string, gateway 
 		Status:  status,
 	}
 
-	result := db.Create(iface)
-	if result.Error != nil {
-		return nil, fmt.Errorf("failed to create interface: %w", result.Error)
+	err := db.Transaction(func(tx *gorm.DB) error {
+		err := checkNetStatusTransaction(tx, vNetID, netStatus)
+		if err != nil {
+			return err
+		}
+
+		err = tx.Create(iface).Error
+		if err != nil {
+			return fmt.Errorf("failed to create interface: %w", err)
+		}
+
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 
 	return iface, nil
 }
 
-func UpdateInterface(iface *Interface) error {
-	if err := db.Save(iface).Error; err != nil {
-		return fmt.Errorf("failed to update interface: %w", err)
+func UpdateInterfaceIfNetStatus(iface *Interface, fromStatus, netStatus string) error {
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := checkNetStatusTransaction(tx, iface.VNetID, netStatus)
+		if err != nil {
+			return err
+		}
+
+		ok, err := updateInterfaceIfStatusTransaction(tx, iface.ID, fromStatus, map[string]any{
+			"v_net_id": iface.VNetID,
+			"vlan_tag": iface.VlanTag,
+			"ip_add":   iface.IPAdd,
+			"gateway":  iface.Gateway,
+			"status":   iface.Status,
+		})
+		if err != nil {
+			return err
+		}
+
+		if !ok {
+			return ErrInterfaceStatusChanged
+		}
+
+		return nil
+	})
+}
+
+func UpdateInterfaceIfStatus(id uint, status string, values map[string]any) (bool, error) {
+	return updateInterfaceIfStatusTransaction(db, id, status, values)
+}
+
+func updateInterfaceIfStatusTransaction(tx *gorm.DB, id uint, status string, values map[string]any) (bool, error) {
+	result := tx.Model(&Interface{}).Where("id = ? AND status = ?", id, status).Updates(values)
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update interface: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func DeleteInterfaceIfStatus(id uint, status string) (bool, error) {
+	result := db.Where("id = ? AND status = ?", id, status).Delete(&Interface{})
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to delete interface: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func checkNetStatusTransaction(tx *gorm.DB, netID uint, status string) error {
+	net, err := lockNetTransaction(tx, netID)
+	if err != nil {
+		return err
+	}
+
+	if net.Status != status {
+		return ErrNetNotReady
 	}
 
 	return nil
@@ -112,23 +167,6 @@ func DeleteInterfaceByID(id uint) error {
 	}
 
 	return nil
-}
-
-func DeleteInterface(iface *Interface) error {
-	if err := db.Delete(iface).Error; err != nil {
-		return fmt.Errorf("failed to delete interface: %w", err)
-	}
-
-	return nil
-}
-
-func GetInterfacesByVNetID(vnetID uint) ([]Interface, error) {
-	var ifaces []Interface
-	if err := db.Where("v_net_id = ?", vnetID).Find(&ifaces).Error; err != nil {
-		return nil, fmt.Errorf("failed to get interfaces for VNet: %w", err)
-	}
-
-	return ifaces, nil
 }
 
 func DeleteAllInterfacesByVMID(vmID uint64) error {

@@ -15,6 +15,8 @@ func (a *localAuthenticator) Login(username, password string) (*db.User, error) 
 	user, err := db.GetUserByUsernameAndRealmID(username, a.ID)
 	if err != nil {
 		if errors.Is(err, db.ErrNotFound) {
+			_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+
 			return nil, ErrUserNotFound
 		}
 
@@ -24,6 +26,8 @@ func (a *localAuthenticator) Login(username, password string) (*db.User, error) 
 	}
 
 	if user.RealmID != 1 {
+		_ = bcrypt.CompareHashAndPassword(dummyHash, []byte(password))
+
 		return nil, ErrUserNotFound
 	}
 

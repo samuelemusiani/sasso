@@ -4,7 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"math"
 	"net/http"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -67,6 +70,8 @@ func listUserGroups(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+var groupNameRegex = regexp.MustCompile(`^[A-Za-z0-9 ._-]+$`)
+
 type createGroupRequest struct {
 	Name        string `json:"name"`
 	Description string `json:"description"`
@@ -90,6 +95,12 @@ func createGroup(w http.ResponseWriter, r *http.Request) {
 
 	if len(req.Name) > 64 {
 		http.Error(w, "Group name too long", http.StatusBadRequest)
+
+		return
+	}
+
+	if !groupNameRegex.MatchString(req.Name) {
+		http.Error(w, "Group name may contain only letters, digits, space, '.', '_' and '-'", http.StatusBadRequest)
 
 		return
 	}
@@ -418,6 +429,12 @@ func inviteUserToGroup(w http.ResponseWriter, r *http.Request) {
 	)
 
 	splits := strings.Split(req.Username, "@")
+	if len(splits) > 2 || slices.Contains(splits, "") {
+		http.Error(w, "Invalid username", http.StatusBadRequest)
+
+		return
+	}
+
 	if len(splits) < 2 {
 		// The realm was not specified, we query the inviter's realm
 		user, err := db.GetUserByID(userID)
@@ -892,6 +909,12 @@ func updateGroup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !groupNameRegex.MatchString(req.Name) {
+		http.Error(w, "Group name may contain only letters, digits, space, '.', '_' and '-'", http.StatusBadRequest)
+
+		return
+	}
+
 	err := db.UpdateGroupByID(group.ID, req.Name, req.Description)
 	if err != nil {
 		if errors.Is(err, db.ErrAlreadyExists) {
@@ -915,6 +938,12 @@ func setGroupResources(w http.ResponseWriter, r *http.Request) {
 	var req addGroupResourcesRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
+
+		return
+	}
+
+	if max(req.Cores, req.RAM, req.Disk, req.Nets) > math.MaxInt32 {
+		http.Error(w, "Resource values must be at most 2147483647", http.StatusBadRequest)
 
 		return
 	}

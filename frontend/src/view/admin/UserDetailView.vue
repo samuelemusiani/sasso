@@ -50,7 +50,7 @@ function updateLimits() {
     })
     .catch((err) => {
       console.error('Failed to update user limits:', err)
-      toastError('Failed to update user limits')
+      toastError('Failed to update user limits: ' + err.response?.data)
     })
 }
 
@@ -75,22 +75,30 @@ onMounted(() => {
       <p><strong>Role</strong> {{ user.role }}</p>
 
       <h3 class="mt-6 text-xl font-bold">Resource Limits</h3>
+      <p class="text-sm">
+        The limits are the user's total allowance, including what the user has donated to groups.
+        They cannot be set below the donated amount.
+      </p>
       <form @submit.prevent="updateLimits" class="mt-4 space-y-4">
         <div>
           <label for="maxCores" class="block text-sm font-medium">Max Cores</label>
           <input type="number" id="maxCores" v-model.number="maxCores" class="input rounded-lg" />
+          <p class="text-sm">Donated to groups: {{ user.donated_cores ?? 0 }}</p>
         </div>
         <div>
           <label for="maxRAM" class="block text-sm font-medium">Max RAM (MB)</label>
           <input type="number" id="maxRAM" v-model.number="maxRAM" class="input rounded-lg" />
+          <p class="text-sm">Donated to groups: {{ user.donated_ram ?? 0 }} MB</p>
         </div>
         <div>
           <label for="maxDisk" class="block text-sm font-medium">Max Disk (GB)</label>
           <input type="number" id="maxDisk" v-model.number="maxDisk" class="input rounded-lg" />
+          <p class="text-sm">Donated to groups: {{ user.donated_disk ?? 0 }} GB</p>
         </div>
         <div>
           <label for="maxNets" class="block text-sm font-medium">Max Networks</label>
           <input type="number" id="maxNets" v-model.number="maxNets" class="input rounded-lg" />
+          <p class="text-sm">Donated to groups: {{ user.donated_nets ?? 0 }}</p>
         </div>
         <button type="submit" class="btn btn-primary rounded-lg">Update Limits</button>
       </form>

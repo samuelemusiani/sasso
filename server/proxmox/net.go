@@ -26,8 +26,10 @@ var (
 
 	ErrVNetNotFound            = errors.New("VNet not found")
 	ErrVNetHasActiveInterfaces = errors.New("VNet has active interfaces")
+	ErrVNetNotReady            = errors.New("VNet is not ready")
 	ErrVNetNameExists          = errors.New("VNet name already exists")
 	ErrVNetHasTaggedInterfaces = errors.New("VNet has tagged interfaces")
+	ErrNoSubnetAvailable       = errors.New("no subnet available")
 
 	AllNetStates = []VMStatus{
 		VNetStatusUnknown,
@@ -200,6 +202,10 @@ func CreateNewNet(userID uint, name string, vlanaware bool, groupID *uint) (*db.
 			return nil, ErrInsufficientResources
 		case errors.Is(err, db.ErrNotFound):
 			return nil, ErrNotFound
+		case errors.Is(err, db.ErrNoSubnetAvailable):
+			logger.Error("No subnet available for creating network for group", "groupID", *groupID)
+
+			return nil, ErrNoSubnetAvailable
 		case err != nil:
 			logger.Error("Failed to create network for group", "groupID", *groupID, "error", err)
 
@@ -207,7 +213,13 @@ func CreateNewNet(userID uint, name string, vlanaware bool, groupID *uint) (*db.
 		}
 	} else {
 		net, err = db.CreateNetForUser(userID, netName, name, cNetwork.SDNZone, tag, vlanaware, string(VNetStatusPreCreating))
-		if err != nil {
+
+		switch {
+		case errors.Is(err, db.ErrNoSubnetAvailable):
+			logger.Error("No subnet available for creating network for user", "userID", userID)
+
+			return nil, ErrNoSubnetAvailable
+		case err != nil:
 			logger.Error("Failed to create network for user", "userID", userID, "error", err)
 
 			return nil, err
@@ -223,19 +235,6 @@ func DeleteNet(userID uint, netID uint) error {
 		logger.Error("Failed to get net by ID", "userID", userID, "netID", netID, "error", err)
 
 		return ErrVNetNotFound
-	}
-
-	interfaces, err := db.GetInterfacesByVNetID(netID)
-	if err != nil {
-		logger.Error("Failed to get interfaces by net ID", "userID", userID, "netID", netID, "error", err)
-
-		return err
-	}
-
-	if len(interfaces) > 0 {
-		logger.Error("Cannot delete net with active interfaces", "ownerID", userID, "netID", netID)
-
-		return ErrVNetHasActiveInterfaces
 	}
 
 	switch net.OwnerType {
@@ -264,7 +263,22 @@ func DeleteNet(userID uint, netID uint) error {
 		return ErrVNetNotFound
 	}
 
-	if err := db.UpdateVNetStatus(netID, string(VNetStatusPreDeleting)); err != nil {
+	err = db.UpdateVNetStatusIfNoInterfaces(netID, []string{string(VNetStatusReady), string(VNetStatusUnknown)}, string(VNetStatusPreDeleting))
+	if err != nil {
+		if errors.Is(err, db.ErrNetNotReady) {
+			return ErrVNetNotReady
+		}
+
+		if errors.Is(err, db.ErrResourcesInUse) {
+			logger.Error("Cannot delete net with active interfaces", "ownerID", userID, "netID", netID)
+
+			return ErrVNetHasActiveInterfaces
+		}
+
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrVNetNotFound
+		}
+
 		logger.Error("Failed to update net status to pre-deleting", "userID", userID, "netID", netID, "error", err)
 
 		return err
@@ -334,19 +348,21 @@ func UpdateNet(userID, vnetID uint, name string, vlanware bool) error {
 		return ErrVNetNameExists
 	}
 
-	changed := false
+	if net.Status != string(VNetStatusReady) {
+		return ErrVNetNotReady
+	}
+
+	values := map[string]any{}
 
 	if name != "" {
-		net.Alias = name
-		changed = true
+		values["alias"] = name
 	}
 
 	if net.VlanAware != vlanware {
 		// If vlanaware is changed, we need to set the status to reconfiguring
 		// so that the worker will apply the change
-		net.Status = string(VNetStatusReconfiguring)
-		net.VlanAware = vlanware
-		changed = true
+		values["status"] = string(VNetStatusReconfiguring)
+		values["vlan_aware"] = vlanware
 	}
 
 	if !vlanware {
@@ -362,14 +378,19 @@ func UpdateNet(userID, vnetID uint, name string, vlanware bool) error {
 		}
 	}
 
-	if !changed {
+	if len(values) == 0 {
 		return nil
 	}
 
-	if err := db.UpdateVNet(net); err != nil {
+	updated, err := db.UpdateVNetIfStatus(vnetID, string(VNetStatusReady), values)
+	if err != nil {
 		logger.Error("Failed to update net", "userID", userID, "vnetID", vnetID, "error", err)
 
 		return err
+	}
+
+	if !updated {
+		return ErrVNetNotReady
 	}
 
 	return nil

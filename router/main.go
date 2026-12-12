@@ -11,7 +11,6 @@ import (
 
 	"samuelemusiani/sasso/pkg/cli"
 	"samuelemusiani/sasso/router/config"
-	"samuelemusiani/sasso/router/db"
 	"samuelemusiani/sasso/router/fw"
 	"samuelemusiani/sasso/router/gateway"
 )
@@ -113,17 +112,6 @@ func main() {
 		os.Exit(1)
 	}
 
-	// Database
-	slog.Debug("Initializing database")
-
-	dbLogger := slog.With("module", "db")
-
-	err = db.Init(dbLogger, c.Database)
-	if err != nil {
-		slog.Error("Failed to initialize database", "error", err)
-		os.Exit(1)
-	}
-
 	if err = checkConfig(c.Server); err != nil {
 		slog.Error("Configuration error", "error", err)
 		os.Exit(1)
@@ -135,7 +123,7 @@ func main() {
 	workerLogger := slog.With("module", "worker")
 
 	var wg sync.WaitGroup
-	wg.Go(func() { worker(ctx, workerLogger, c.Server, c.Network, gtw, firewall) })
+	wg.Go(func() { worker(ctx, workerLogger, c.Server, gtw, firewall) })
 
 	<-ctx.Done()
 	slog.Info("Shutting down...")

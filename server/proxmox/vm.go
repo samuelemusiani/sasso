@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"math"
 	"regexp"
 	"slices"
 	"strconv"
@@ -38,6 +40,7 @@ var (
 	ErrVMNotFound     = errors.New("VM not found")
 	ErrInvalidVMState = errors.New("invalid VM state for this action")
 	ErrInvalidVMParam = errors.New("invalid VM parameter")
+	ErrVMIDInUse      = errors.New("the ID of the new VM is already used in Proxmox")
 
 	vmNameRegex = regexp.MustCompile(`^[a-zA-Z0-9]+(\.[a-zA-Z0-9]+|-[a-zA-Z0-9]+)*$`)
 
@@ -45,6 +48,7 @@ var (
 
 	vmMinCores uint = 1
 	vmMinRAM   uint = 512 // in MB
+	vmMinDisk  uint = 1   // in GB
 
 	AllVMStates = []VMStatus{
 		VMStatusRunning,
@@ -211,6 +215,14 @@ func generateFullVMID(ownerType OwnerType, ownerID uint, vmOwnerID uint) (uint64
 		groupBit = 1
 	}
 
+	if float64(ownerID) >= math.Pow10(cClone.VMIDUserDigits) {
+		return 0, fmt.Errorf("owner ID %d does not fit in %d digits", ownerID, cClone.VMIDUserDigits)
+	}
+
+	if float64(vmOwnerID) >= math.Pow10(cClone.VMIDVMDigits) {
+		return 0, errors.Join(ErrInvalidVMParam, fmt.Errorf("no VM ID left for this owner: counter %d does not fit in %d digits", vmOwnerID, cClone.VMIDVMDigits))
+	}
+
 	svmid := fmt.Sprintf("%d%0*d%0*d", groupBit, cClone.VMIDUserDigits, ownerID, cClone.VMIDVMDigits, vmOwnerID)
 	svmid = strings.Replace(cClone.IDTemplate, "{{vmid}}", svmid, 1)
 
@@ -236,7 +248,7 @@ func generateFullVMID(ownerType OwnerType, ownerID uint, vmOwnerID uint) (uint64
 // req contains the parameters for the new VM.
 //
 // If ownerType is OwnerTypeUser, ownerID and userID must be the same.
-func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*VM, error) {
+func NewVM(ctx context.Context, ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*VM, error) {
 	if ownerType == OwnerTypeUser && ownerID != userID {
 		panic("ownerID and userID must be the same for OwnerTypeUser in NewVM")
 	}
@@ -253,6 +265,10 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 
 	if req.RAM < vmMinRAM {
 		return nil, errors.Join(ErrInvalidVMParam, errors.New("ram must be at least 512 MB"))
+	}
+
+	if req.Disk < vmMinDisk {
+		return nil, errors.Join(ErrInvalidVMParam, errors.New("disk must be at least 1 GB"))
 	}
 
 	template, ok := VMTemplates[req.Template]
@@ -339,15 +355,9 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 			return nil, err
 		}
 
-		if currentResources.Cores+req.Cores > user.MaxCores {
-			return nil, ErrInsufficientResources
-		}
-
-		if currentResources.RAM+req.RAM > user.MaxRAM {
-			return nil, ErrInsufficientResources
-		}
-
-		if currentResources.Disk+req.Disk > user.MaxDisk {
+		if exceedsLimit(currentResources.Cores, req.Cores, user.MaxCores) ||
+			exceedsLimit(currentResources.RAM, req.RAM, user.MaxRAM) ||
+			exceedsLimit(currentResources.Disk, req.Disk, user.MaxDisk) {
 			return nil, ErrInsufficientResources
 		}
 	}
@@ -371,6 +381,10 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 	if err != nil {
 		l.Error("Failed to generate full VM ID", "error", err)
 
+		return nil, err
+	}
+
+	if err := checkVMIDFreeInProxmox(ctx, l, vmid); err != nil {
 		return nil, err
 	}
 
@@ -483,8 +497,7 @@ func DeleteVM(ownerType OwnerType, ownerID, userID uint, vmID uint64) error {
 	return deleteVMBypass(vmID)
 }
 
-// deleteVMBypass deletes a VM directly without any checks. This is used by
-// the main worker when processing VM deletions.
+// deleteVMBypass sets a VM to pre-deleting without any checks.
 func deleteVMBypass(vmID uint64) error {
 	if err := db.UpdateVMStatus(vmID, string(VMStatusPreDeleting)); err != nil {
 		logger.Error("Failed to update VM status from database", "vmID", vmID, "error", err)
@@ -518,9 +531,15 @@ func changeVMStatusBypass(parentCtx context.Context, vmID uint64, action string)
 
 			return nil
 		}
-	case "stop", "restart":
+	case "stop":
+		if !slices.Contains([]string{string(VMStatusRunning), string(VMStatusPaused)}, vm.Status) {
+			logger.Warn("VM is not in 'running' or 'paused' state, cannot stop", "vmID", vmID, "status", vm.Status)
+
+			return nil
+		}
+	case "restart":
 		if vm.Status != string(VMStatusRunning) {
-			logger.Warn("VM is not in 'running' state, cannot stop or restart", "vmID", vmID, "status", vm.Status)
+			logger.Warn("VM is not in 'running' state, cannot restart", "vmID", vmID, "status", vm.Status)
 
 			return nil
 		}
@@ -576,9 +595,15 @@ func changeVMStatusBypass(parentCtx context.Context, vmID uint64, action string)
 
 			return ErrInvalidVMState
 		}
-	case "stop", "restart":
+	case "stop":
+		if !slices.Contains([]string{"running", "paused"}, vmr.Status) {
+			logger.Warn("VM is not in 'running' or 'paused' state in Proxmox, cannot stop", "vmID", vmID, "node", nodeName, "status", vmr.Status)
+
+			return ErrInvalidVMState
+		}
+	case "restart":
 		if vmr.Status != "running" {
-			logger.Warn("VM is not in 'running' state in Proxmox, cannot stop or restart", "vmID", vmID, "node", nodeName, "status", vmr.Status)
+			logger.Warn("VM is not in 'running' state in Proxmox, cannot restart", "vmID", vmID, "node", nodeName, "status", vmr.Status)
 
 			return ErrInvalidVMState
 		}
@@ -789,6 +814,33 @@ func TestEndpointClone(ctx context.Context) {
 	}
 }
 
+// checkVMIDFreeInProxmox refuses an ID used by a VM left in Proxmox without
+// a row: the worker would not clone onto it, so the user is told now whom to
+// ask. If Proxmox cannot be asked, the worker's check still holds.
+func checkVMIDFreeInProxmox(ctx context.Context, l *slog.Logger, vmid uint64) error {
+	cluster, err := getProxmoxCluster(ctx, client)
+	if err != nil {
+		l.Warn("Failed to check whether the new VM ID is used in Proxmox", "vmid", vmid, "error", err)
+
+		return nil
+	}
+
+	resources, err := getProxmoxResources(ctx, cluster, "vm")
+	if err != nil {
+		l.Warn("Failed to check whether the new VM ID is used in Proxmox", "vmid", vmid, "error", err)
+
+		return nil
+	}
+
+	if slices.ContainsFunc(resources, func(r *goprox.ClusterResource) bool { return r.VMID == vmid }) {
+		l.Error("New VM ID already used in Proxmox by a VM without a row", "vmid", vmid)
+
+		return fmt.Errorf("%w: VM ID %d. Please contact an administrator, who must remove that VM from Proxmox before you can create a new VM", ErrVMIDInUse, vmid)
+	}
+
+	return nil
+}
+
 func verifyVMTemplate(ctx context.Context, templateName string, node *goprox.Node) error {
 	template, ok := VMTemplates[templateName]
 	if !ok {
@@ -800,15 +852,29 @@ func verifyVMTemplate(ctx context.Context, templateName string, node *goprox.Nod
 		return fmt.Errorf("failed to get Proxmox VM with vmid %d: %w", template.VMID, err)
 	}
 
-	s, ok := vm.VirtualMachineConfig.SCSIs["scsi0"]
-	if ok {
-		size, err := getSizeFromStorageString(s)
-		if err != nil {
-			return fmt.Errorf("failed to parse storage from VM config. vmid = %d. storage = %s. %w", template.VMID, s, err)
-		}
-
-		template.DiskSize = size
+	if len(vm.VirtualMachineConfig.Nets) > 0 {
+		return fmt.Errorf("template must not have network cards. vmid = %d", template.VMID)
 	}
+
+	if vm.VirtualMachineConfig.SSHKeys != "" {
+		return fmt.Errorf("template must not have SSH keys. vmid = %d", template.VMID)
+	}
+
+	s, ok := vm.VirtualMachineConfig.SCSIs["scsi0"]
+	if !ok {
+		return fmt.Errorf("template must have a scsi0 disk. vmid = %d", template.VMID)
+	}
+
+	size, err := getSizeFromStorageString(s)
+	if err != nil {
+		return fmt.Errorf("failed to parse storage from VM config. vmid = %d. storage = %s. %w", template.VMID, s, err)
+	}
+
+	if size == 0 {
+		return fmt.Errorf("template disk size must be at least 1 GB. vmid = %d", template.VMID)
+	}
+
+	template.DiskSize = size
 
 	template.VM = vm
 
@@ -846,6 +912,10 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 	return nil
 }
 
+func exceedsLimit(used, add, limit uint) bool {
+	return add > limit || used > limit-add
+}
+
 // VMs for a single user or group have a unique ID that is incremented. This
 // is used to generate the full VM ID. This function takes all the existing
 // VM IDs for a user or group and returns the highest unique owner ID used.
@@ -854,34 +924,17 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 //
 // IMPORTANT: this function *panics* if the clone ID template is invalid.
 func getLastUsedUniqueOwnerIDInVMs(ids []uint) uint {
-	// like 600{{vmid}} or 60{{vmid}}0
-	first := strings.Index("60{{vmid}}", "{{vmid}}") // 3
-	if first == -1 {
-		panic("invalid clone ID template")
-	}
-
 	var maxID uint
 
 	for _, id := range ids {
-		sid := strconv.Itoa(int(id))
-		if len(sid) < 1+cClone.VMIDUserDigits {
-			logger.Error("VM ID in database is shorter than expected", "id", id)
-
-			continue
-		}
-
-		sUniqueID := sid[first+1+cClone.VMIDUserDigits:]
-
-		uniqueOwnerID, err := strconv.Atoi(sUniqueID)
+		uniqueOwnerID, err := getUniqueOwnerIDInVM(id)
 		if err != nil {
-			logger.Error("Failed to convert unique owner ID to integer", "id", sid, "error", err)
+			logger.Error("Failed to get unique owner ID of VM", "id", id, "error", err)
 
 			continue
 		}
 
-		if uint(uniqueOwnerID) > maxID {
-			maxID = uint(uniqueOwnerID)
-		}
+		maxID = max(maxID, uniqueOwnerID)
 	}
 
 	return maxID
@@ -895,12 +948,15 @@ func getUniqueOwnerIDInVM(id uint) (uint, error) {
 		panic("invalid clone ID template")
 	}
 
+	start := first + 1 + cClone.VMIDUserDigits
+	end := start + cClone.VMIDVMDigits
+
 	sid := strconv.Itoa(int(id))
-	if len(sid) < 1+cClone.VMIDUserDigits {
+	if len(sid) != len(cClone.IDTemplate)-len("{{vmid}}")+end-first {
 		return 0, fmt.Errorf("invalid VM ID in database: %d", id)
 	}
 
-	sUniqueID := sid[first+1+cClone.VMIDUserDigits:]
+	sUniqueID := sid[start:end]
 
 	uniqueOwnerID, err := strconv.Atoi(sUniqueID)
 	if err != nil {
@@ -986,9 +1042,9 @@ func UpdateVMResources(parentCtx context.Context, vmid uint64, cores, ram, disk 
 		}
 	}
 
-	if currentResources.Cores-vm.Cores+cores > maxResources.Cores ||
-		currentResources.RAM-vm.RAM+ram > maxResources.RAM ||
-		currentResources.Disk-vm.Disk+disk > maxResources.Disk {
+	if exceedsLimit(currentResources.Cores-vm.Cores, cores, maxResources.Cores) ||
+		exceedsLimit(currentResources.RAM-vm.RAM, ram, maxResources.RAM) ||
+		exceedsLimit(currentResources.Disk-vm.Disk, disk, maxResources.Disk) {
 		return ErrInsufficientResources
 	}
 

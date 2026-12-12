@@ -3,13 +3,17 @@ package auth
 import (
 	"errors"
 	"fmt"
+	"net"
 	"net/url"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/go-ldap/ldap/v3"
 	"samuelemusiani/sasso/server/db"
 )
+
+const ldapTimeout = 10 * time.Second
 
 type ldapAuthenticator struct {
 	ID         uint
@@ -22,16 +26,19 @@ type ldapAuthenticator struct {
 	MaintainerGroupDN string
 	AdminGroupDN      string
 
-	MailAttribute string
+	MailAttribute     string
+	UsernameAttribute string
 }
 
 func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err error) {
-	l, err := ldap.DialURL(a.URL)
+	l, err := ldap.DialURL(a.URL, ldap.DialWithDialer(&net.Dialer{Timeout: ldapTimeout}))
 	if err != nil {
 		logger.Error("Failed to connect to LDAP server", "url", a.URL, "error", err)
 
 		return nil, err
 	}
+
+	l.SetTimeout(ldapTimeout)
 
 	defer func() {
 		if closeErr := l.Close(); closeErr != nil && err == nil {
@@ -47,18 +54,22 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 	}
 
 	// LoginFilter is in the form (&(objectClass=person)(uid={{username}}))
-	lgQueryFilter := strings.ReplaceAll(a.LoginFilter, "{{username}}", username)
+	lgQueryFilter := strings.ReplaceAll(a.LoginFilter, "{{username}}", ldap.EscapeFilter(username))
 
 	logger.Debug("LDAP login filter", "filter", lgQueryFilter)
 
 	searchRequest := ldap.NewSearchRequest(
 		a.UserBaseDN,
-		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 0, 0, false,
-		lgQueryFilter, []string{"dn", a.MailAttribute, "memberOf"},
+		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(ldapTimeout/time.Second), false,
+		lgQueryFilter, []string{"dn", a.MailAttribute, a.UsernameAttribute, "memberOf"},
 		nil,
 	)
 
 	sr, err := l.Search(searchRequest)
+	if ldap.IsErrorWithCode(err, ldap.LDAPResultSizeLimitExceeded) {
+		return nil, ErrTooManyUsers
+	}
+
 	if err != nil {
 		logger.Error("Failed to search for user in LDAP", "baseDN", a.UserBaseDN, "username", username, "error", err)
 
@@ -69,6 +80,13 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 		return nil, ErrUserNotFound
 	} else if len(sr.Entries) > 1 {
 		return nil, ErrTooManyUsers
+	}
+
+	// The directory matches the username with its own rules (case, other
+	// attributes in the filter): accept only the exact stored value, so that
+	// one entry has one account
+	if names := sr.Entries[0].GetEqualFoldAttributeValues(a.UsernameAttribute); len(names) != 1 || names[0] != username {
+		return nil, ErrUserNotFound
 	}
 
 	userDN := sr.Entries[0].DN
@@ -129,15 +147,16 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 		return nil, err
 	}
 
-	// Update email if it has changed
+	// Mail and role follow the directory
 	if u.Email != email || u.Role != role {
 		u.Email = email
 		u.Role = role
 
-		err = db.UpdateUser(&u)
+		err = db.UpdateUserEmailAndRole(&u)
 		if err != nil {
-			// Log the error but continue, as the user is authenticated
-			logger.Error("Failed to update user email", "error", err, "username", username, "role", role)
+			logger.Error("Failed to update user email and role", "username", username, "role", role, "error", err)
+
+			return nil, err
 		}
 	}
 
@@ -161,6 +180,7 @@ func (a *ldapAuthenticator) LoadConfigFromDB(realmID uint) error {
 	a.MaintainerGroupDN = ldapRealm.MaintainerGroupDN
 	a.AdminGroupDN = ldapRealm.AdminGroupDN
 	a.MailAttribute = ldapRealm.MailAttribute
+	a.UsernameAttribute = ldapRealm.UsernameAttribute
 
 	return nil
 }
@@ -174,7 +194,15 @@ func VerifyLDAPURL(lurl string) error {
 		return errors.Join(ErrInvalidConfig, errors.New("invalid LDAP URL"))
 	}
 
+	warnIfPlainLDAP(ldapURL)
+
 	return nil
+}
+
+func warnIfPlainLDAP(u *url.URL) {
+	if u.Scheme == "ldap" {
+		logger.Warn("LDAP realm uses ldap://, the bind and user passwords cross the network in clear; use ldaps://", "url", u.Redacted())
+	}
 }
 
 func VerifyLDAPLoginFilter(login string) error {
@@ -189,9 +217,9 @@ func VerifyLDAPLoginFilter(login string) error {
 	return nil
 }
 
-func VerifyLDAPAttribute(mailAttr string) error {
-	if mailAttr == "" {
-		return errors.Join(ErrInvalidConfig, errors.New("mail attribute cannot be empty"))
+func VerifyLDAPAttribute(name, attr string) error {
+	if attr == "" {
+		return errors.Join(ErrInvalidConfig, fmt.Errorf("%s attribute cannot be empty", name))
 	}
 
 	return nil

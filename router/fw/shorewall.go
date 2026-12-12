@@ -89,32 +89,32 @@ func (s *ShorewallFirewall) PortForwardRules() ([]Rule, error) {
 		return nil, fmt.Errorf("failed to get shorewall rules: %w", err)
 	}
 
+	// A line Sasso did not write is skipped, so it cannot stop the port
+	// forwards of everyone else. It stays in the file until removed by hand.
 	rules := make([]Rule, 0, len(srules))
 	for _, sr := range srules {
 		dest := strings.Split(sr.Destination, ":")
 		if len(dest) != 3 {
-			return nil, fmt.Errorf("unexpected destination format in shorewall rule: %s", sr.Destination)
+			logger.Error("unexpected destination format in shorewall rule, skipping it", "destination", sr.Destination)
+
+			continue
 		}
 
-		var r Rule
-
-		r.DestIP = dest[1]
-
-		tmpPort, err := strconv.ParseUint(dest[2], 10, 16)
+		destPort, err := strconv.ParseUint(dest[2], 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse destination port in shorewall rule: %w", err)
+			logger.Error("failed to parse destination port in shorewall rule, skipping it", "destination", sr.Destination, "error", err)
+
+			continue
 		}
 
-		r.DestPort = uint16(tmpPort)
-
-		tmpPort, err = strconv.ParseUint(sr.Dport, 10, 16)
+		outPort, err := strconv.ParseUint(sr.Dport, 10, 16)
 		if err != nil {
-			return nil, fmt.Errorf("failed to parse output port in shorewall rule: %w", err)
+			logger.Error("failed to parse output port in shorewall rule, skipping it", "dport", sr.Dport, "error", err)
+
+			continue
 		}
 
-		r.OutPort = uint16(tmpPort)
-
-		rules = append(rules, r)
+		rules = append(rules, Rule{OutPort: uint16(outPort), DestPort: uint16(destPort), DestIP: dest[1]})
 	}
 
 	return rules, nil

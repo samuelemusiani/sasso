@@ -2,18 +2,25 @@ package api
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io/fs"
 	"log/slog"
 	"mime"
+	"net"
 	"net/http"
+	"net/netip"
 	"path"
+	"strconv"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/go-chi/jwtauth/v5"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"github.com/seancfoley/ipaddress-go/ipaddr"
 	"samuelemusiani/sasso/internal/auth"
 	"samuelemusiani/sasso/server/config"
 )
@@ -29,6 +36,23 @@ var (
 	publicServer  *http.Server
 	portForwards  config.PortForwards
 	limitsConfig  config.Limits
+	loginLimit    *loginLimiter
+
+	wireguardConfig config.Wireguard
+	// vpnServiceAddress is the address of the WireGuard interface of the VPN
+	// service, with the prefix length of the VPN subnet
+	vpnServiceAddress string
+	// vmsSubnet is the address block of all the nets, routed through the VPN
+	vmsSubnet string
+)
+
+const (
+	maxBodyBytes      = 1 << 20
+	maxLoginBodyBytes = 8 << 10
+	maxHeaderBytes    = 64 << 10
+	readHeaderTimeout = 10 * time.Second
+	readTimeout       = 30 * time.Second
+	idleTimeout       = 120 * time.Second
 )
 
 // Config holds what the API needs to start. Key and FrontFS are prepared by
@@ -41,9 +65,11 @@ type Config struct {
 	PrivateServer  config.Server
 	PortForwards   config.PortForwards
 	Limits         config.Limits
+	Network        config.Network
+	Wireguard      config.Wireguard
 }
 
-func Init(apiLogger *slog.Logger, c Config) error {
+func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 	// Logger
 	logger = apiLogger
 
@@ -57,26 +83,48 @@ func Init(apiLogger *slog.Logger, c Config) error {
 
 	// Servers
 	publicServer = &http.Server{
-		Addr:    c.PublicServer.Bind,
-		Handler: publicRouter,
+		Addr:              c.PublicServer.Bind,
+		Handler:           publicRouter,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	privateServer = &http.Server{
-		Addr:    c.PrivateServer.Bind,
-		Handler: privateRouter,
+		Addr:              c.PrivateServer.Bind,
+		Handler:           privateRouter,
+		ReadHeaderTimeout: readHeaderTimeout,
+		ReadTimeout:       readTimeout,
+		IdleTimeout:       idleTimeout,
+		MaxHeaderBytes:    maxHeaderBytes,
 	}
 
 	portForwards = c.PortForwards
 	limitsConfig = c.Limits
+	loginLimit = newLoginLimiter()
+	vmsSubnet = c.Network.UsableSubnet
+
+	if err := setWireguardVars(c.Wireguard); err != nil {
+		return err
+	}
 
 	// Middleware
-	publicRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
+	if len(c.PublicServer.TrustedProxies) == 0 {
+		logger.Warn("public server has no trusted proxies: X-Forwarded-For is ignored and the TCP peer is the client IP, so behind a reverse proxy every client gets the proxy's address")
+	}
+
+	publicRouter.Use(clientIPMiddleware(c.PublicServer.TrustedProxies))
 	publicRouter.Use(middleware.Recoverer)
 	publicRouter.Use(middleware.CleanPath)
+	publicRouter.Use(middleware.RequestSize(maxBodyBytes))
+	publicRouter.Use(middleware.SetHeader("Content-Security-Policy", "frame-ancestors 'none'"))
+	publicRouter.Use(middleware.SetHeader("X-Content-Type-Options", "nosniff"))
 
-	privateRouter.Use(middleware.ClientIPFromHeader("X-Forwarded-For"))
+	privateRouter.Use(clientIPMiddleware(c.PrivateServer.TrustedProxies))
 	privateRouter.Use(middleware.Recoverer)
 	privateRouter.Use(middleware.CleanPath)
+	privateRouter.Use(middleware.RequestSize(maxBodyBytes))
 
 	apiRouter := chi.NewRouter()
 
@@ -163,7 +211,7 @@ func Init(apiLogger *slog.Logger, c Config) error {
 		r.Post("/ssh-keys", addSSHKey)
 		r.Delete("/ssh-keys/{id}", deleteSSHKey)
 
-		r.Get("/vpn/wireguard", getUserWireguardPeersMeta)
+		r.Get("/vpn/wireguard", getUserWireguardPeers)
 		r.Post("/vpn/wireguard", addWireguardPeer)
 		r.Delete("/vpn/wireguard/{id}", deleteWireguardPeer)
 
@@ -258,10 +306,8 @@ func Init(apiLogger *slog.Logger, c Config) error {
 		r.Use(auth.AuthMiddleware(c.InternalSecret))
 
 		r.Get("/net", internalListNets)
-		r.Put("/net/{id}", internalUpdateNet)
 
 		r.Get("/vpn/wireguard", internalWireguardPeers)
-		r.Put("/vpn/wireguard", internalUpdateWireguardPeer)
 
 		r.Get("/user", internalListUsers)
 
@@ -406,49 +452,174 @@ func frontHandler(uiFS fs.FS) http.HandlerFunc {
 	}
 }
 
+// clientIPMiddleware reads the client IP from X-Forwarded-For only when the
+// TCP peer is one of the trusted proxies, otherwise from the TCP peer
+func clientIPMiddleware(trustedProxies []string) func(http.Handler) http.Handler {
+	if len(trustedProxies) > 0 {
+		return middleware.ClientIPFromXFF(trustedProxies...)
+	}
+
+	return middleware.ClientIPFromRemoteAddr
+}
+
+const (
+	minSecretLength      = 32
+	sampleInternalSecret = "change-me-to-a-random-value-of-at-least-32-bytes"
+)
+
 func checkConfig(c Config) error {
-	if len(c.Key) == 0 {
-		return errors.New("api key cannot be empty")
+	if len(c.Key) < minSecretLength {
+		return fmt.Errorf("api key must be at least %d bytes", minSecretLength)
 	}
 
-	if c.InternalSecret == "" {
-		return errors.New("internal secret cannot be empty")
+	if len(c.InternalSecret) < minSecretLength || c.InternalSecret == sampleInternalSecret {
+		return fmt.Errorf("internal secret must be at least %d bytes and not the sample value", minSecretLength)
 	}
 
-	if c.PublicServer.Bind == "" {
-		return errors.New("public server bind address cannot be empty")
+	if err := checkServerConfig("public", c.PublicServer); err != nil {
+		return err
 	}
 
-	if c.PrivateServer.Bind == "" {
-		return errors.New("private server bind address cannot be empty")
+	if err := checkServerConfig("private", c.PrivateServer); err != nil {
+		return err
 	}
 
-	if c.PortForwards.PublicIP == "" {
+	if err := checkPortForwardsConfig(c.PortForwards); err != nil {
+		return err
+	}
+
+	if err := checkLimitsConfig(c.Limits); err != nil {
+		return err
+	}
+
+	if err := checkWireguardConfig(c.Wireguard, c.Network); err != nil {
+		return err
+	}
+
+	return nil
+}
+
+// checkServerConfig checks the config of the public or the private server,
+// name is used in the error message
+func checkServerConfig(name string, c config.Server) error {
+	if c.Bind == "" {
+		return fmt.Errorf("%s server bind address cannot be empty", name)
+	}
+
+	for _, p := range c.TrustedProxies {
+		if _, err := netip.ParsePrefix(p); err != nil {
+			return fmt.Errorf("%s server trusted proxy %q is not a valid CIDR prefix: %w", name, p, err)
+		}
+	}
+
+	return nil
+}
+
+func checkPortForwardsConfig(c config.PortForwards) error {
+	if c.PublicIP == "" {
 		return errors.New("port forwards public IP cannot be empty")
 	}
 
-	if c.PortForwards.MinPort > c.PortForwards.MaxPort {
+	if c.MinPort > c.MaxPort {
 		return errors.New("port forwards min port cannot be greater than max port")
 	}
 
-	if c.PortForwards.MinPort == 0 || c.PortForwards.MaxPort == 0 {
+	if c.MinPort == 0 || c.MaxPort == 0 {
 		return errors.New("port forwards min and max port cannot be zero")
 	}
 
-	if c.PortForwards.MaxPort-c.PortForwards.MinPort < 10 {
+	if c.MaxPort-c.MinPort < 10 {
 		return errors.New("port forwards range must be at least 10 ports")
 	}
 
-	if c.Limits.MaxGroupsPerUser == 0 {
+	return nil
+}
+
+func checkLimitsConfig(c config.Limits) error {
+	if c.MaxGroupsPerUser == 0 {
 		return errors.New("limits max groups per user cannot be zero")
 	}
 
-	if c.Limits.MaxWireguardProfilesPerUser == 0 {
+	if c.MaxWireguardProfilesPerUser == 0 {
 		return errors.New("limits max wireguard profiles per user cannot be zero")
 	}
 
-	if c.Limits.MaxPendingInvitationsPerUser == 0 {
+	if c.MaxPendingInvitationsPerUser == 0 {
 		return errors.New("limits max pending invitations per user cannot be zero")
+	}
+
+	if c.MaxSSHKeysPerUser == 0 {
+		return errors.New("limits max ssh keys per user cannot be zero")
+	}
+
+	if c.MaxTelegramBotsPerUser == 0 {
+		return errors.New("limits max telegram bots per user cannot be zero")
+	}
+
+	return nil
+}
+
+// setWireguardVars sets wireguardConfig, with the listen port defaulting to the
+// port of the endpoint, and vpnServiceAddress
+func setWireguardVars(c config.Wireguard) error {
+	wireguardConfig = c
+
+	if wireguardConfig.ListenPort == 0 {
+		_, port, err := net.SplitHostPort(wireguardConfig.Endpoint)
+		if err != nil {
+			return fmt.Errorf("wireguard endpoint %q is not in the host:port form: %w", wireguardConfig.Endpoint, err)
+		}
+
+		p, err := strconv.ParseUint(port, 10, 16)
+		if err != nil {
+			return fmt.Errorf("wireguard endpoint %q has an invalid port: %w", wireguardConfig.Endpoint, err)
+		}
+
+		wireguardConfig.ListenPort = uint16(p)
+	}
+
+	vpnSubnet, err := ipaddr.NewIPAddressString(wireguardConfig.VPNSubnet).ToAddress()
+	if err != nil || vpnSubnet == nil {
+		return fmt.Errorf("wireguard vpn subnet %q is not valid: %w", wireguardConfig.VPNSubnet, err)
+	}
+
+	vpnServiceAddress = vpnSubnet.GetUpper().Increment(-1).String()
+
+	return nil
+}
+
+// The network config is only used to check that the subnets do not overlap
+func checkWireguardConfig(c config.Wireguard, n config.Network) error {
+	publicKey, err := base64.StdEncoding.DecodeString(c.PublicKey)
+	if err != nil || len(publicKey) != 32 {
+		return fmt.Errorf("wireguard public key %q is not a base64 encoded 32 byte key", c.PublicKey)
+	}
+
+	host, port, err := net.SplitHostPort(c.Endpoint)
+	if err != nil {
+		return fmt.Errorf("wireguard endpoint %q is not in the host:port form: %w", c.Endpoint, err)
+	}
+
+	if host == "" {
+		return fmt.Errorf("wireguard endpoint %q has an empty host", c.Endpoint)
+	}
+
+	if p, err := strconv.ParseUint(port, 10, 16); err != nil || p == 0 {
+		return fmt.Errorf("wireguard endpoint %q has an invalid port", c.Endpoint)
+	}
+
+	vpnSubnet, err := ipaddr.NewIPAddressString(c.VPNSubnet).ToAddress()
+	if err != nil || vpnSubnet == nil || !vpnSubnet.IsIPv4() || !vpnSubnet.IsPrefixBlock() {
+		return fmt.Errorf("wireguard vpn subnet %q is not an IPv4 prefix like 10.253.0.0/24", c.VPNSubnet)
+	}
+
+	if vpnSubnet.GetPrefixLen().Len() > 29 {
+		return fmt.Errorf("wireguard vpn subnet %q must have a prefix length of at most 29", c.VPNSubnet)
+	}
+
+	usableSubnet := ipaddr.NewIPAddressString(n.UsableSubnet).GetAddress()
+	if usableSubnet != nil && vpnSubnet.Intersect(usableSubnet) != nil {
+		return fmt.Errorf("wireguard vpn subnet %q overlaps the network usable subnet %q", c.VPNSubnet, n.UsableSubnet)
 	}
 
 	return nil

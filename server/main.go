@@ -135,7 +135,7 @@ func main() { //nolint:maintidx
 
 	dbLogger := slog.With("module", "db")
 
-	err = db.Init(dbLogger, c.Database, c.Limits.NewUser)
+	err = db.Init(dbLogger, c.Database, c.Limits.NewUser, c.Network)
 	if err != nil {
 		slog.Error("Failed to initialize database", "error", err)
 		os.Exit(1)
@@ -173,14 +173,10 @@ func main() { //nolint:maintidx
 	}
 
 	// Notifications
-	if c.Notifications.Enabled {
-		notifyLogger := slog.With("module", "notify")
-
-		err = notify.Init(notifyLogger, c.Notifications)
-		if err != nil {
-			slog.Error("Failed to initialize notifications module", "error", err)
-			os.Exit(1)
-		}
+	err = notify.Init(slog.With("module", "notify"), c.Notifications)
+	if err != nil {
+		slog.Error("Failed to initialize notifications module", "error", err)
+		os.Exit(1)
 	}
 
 	// API
@@ -196,6 +192,8 @@ func main() { //nolint:maintidx
 		PrivateServer:  c.PrivateServer,
 		PortForwards:   c.PortForwards,
 		Limits:         c.Limits,
+		Network:        c.Network,
+		Wireguard:      c.Wireguard,
 	})
 	if err != nil {
 		slog.Error("Failed to initialize API server", "error", err)
@@ -218,9 +216,12 @@ func main() { //nolint:maintidx
 	waitGroup.Go(func() {
 		proxmox.Worker(ctx)
 	})
-	waitGroup.Go(func() {
-		notify.Worker(ctx)
-	})
+
+	if c.Notifications.Enabled {
+		waitGroup.Go(func() {
+			notify.Worker(ctx)
+		})
+	}
 
 	apiChannelError := api.ListenAndServe()
 

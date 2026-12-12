@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"time"
 
@@ -45,6 +46,14 @@ type ReturnBackupRequest struct {
 const (
 	maxBackupsPerUser          = 4
 	maxProtectedBackupsPerUser = 4
+
+	// backupRequestMaxAge is the age after which the worker fails a backup
+	// request that is still pending.
+	backupRequestMaxAge = 24 * time.Hour
+
+	// backupRequestMaxAttempts is the number of failed attempts after which
+	// the worker fails a backup request.
+	backupRequestMaxAttempts = 5
 )
 
 // volidAction represents the action to be performed on a volid
@@ -74,8 +83,13 @@ var (
 	ErrMaxBackupsReached          = errors.New("max_backups_reached")
 	ErrMaxProtectedBackupsReached = errors.New("max_protected_backups_reached")
 	ErrBackupNameTooLong          = errors.New("backup_name_too_long")
+	ErrBackupNameInvalid          = errors.New("backup_name_invalid")
 	ErrBackupNotesTooLong         = errors.New("backup_notes_too_long")
 	ErrBackupDiskTooLarge         = errors.New("backup_disk_too_large")
+
+	// Proxmox accepts only a few escapes and {{...}} variables in the vzdump
+	// notes-template, so the name must not need JSON escaping
+	backupNameRegex = regexp.MustCompile(`^[A-Za-z0-9 ._-]+$`)
 )
 
 var goodVMStatesForBackupManipulation = []VMStatus{VMStatusRunning, VMStatusStopped, VMStatusPaused}
@@ -137,9 +151,25 @@ func ListBackups(parentCtx context.Context, vmID uint64, since time.Time) ([]Bac
 }
 
 func CreateBackup(parentCtx context.Context, userID uint, groupID *uint, vmID uint64, name, notes string) (uint, error) {
-	if len(name) > 40 {
+	switch {
+	case len(name) > 40:
 		return 0, ErrBackupNameTooLong
-	} else if len(notes)*4/3 > 800 {
+	case !backupNameRegex.MatchString(name):
+		return 0, ErrBackupNameInvalid
+	case len(notes)*4/3 > 800:
+		return 0, ErrBackupNotesTooLong
+	}
+
+	// The worker sends these notes to Proxmox as notes-template (max 1024)
+	ownerID, ownerType := userID, "User"
+	if groupID != nil {
+		ownerID, ownerType = *groupID, "Group"
+	}
+
+	bkNotes, err := generateBackNotes(name, notes, ownerID, ownerType)
+	if err != nil {
+		return 0, err
+	} else if len(bkNotes) > 1024 {
 		return 0, ErrBackupNotesTooLong
 	}
 
@@ -167,7 +197,7 @@ func CreateBackup(parentCtx context.Context, userID uint, groupID *uint, vmID ui
 		return 0, ErrInvalidVMState
 	}
 
-	_, mcontent, err := fetchBackups(parentCtx, vmID, time.Time{})
+	_, mcontent, err := fetchBackups(parentCtx, vmID, vm.CreatedAt)
 	if err != nil {
 		logger.Error("failed to list backups", "error", err)
 

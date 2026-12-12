@@ -79,11 +79,13 @@ func newVM(w http.ResponseWriter, r *http.Request) {
 		ownerType = proxmox.OwnerTypeGroup
 	}
 
-	vm, err := proxmox.NewVM(ownerType, ownerID, userID, newVMRequest)
+	vm, err := proxmox.NewVM(r.Context(), ownerType, ownerID, userID, newVMRequest)
 	if err != nil {
 		switch {
 		case errors.Is(err, proxmox.ErrInsufficientResources):
 			http.Error(w, "Insufficient resources", http.StatusConflict)
+		case errors.Is(err, proxmox.ErrVMIDInUse):
+			http.Error(w, err.Error(), http.StatusConflict)
 		case errors.Is(err, proxmox.ErrInvalidVMParam):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrNotFound):
@@ -264,7 +266,18 @@ func updateVMLifetime(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	vmID := mustGetVMFromContext(r).ID
+	vm := mustGetVMFromContext(r)
+
+	if vm.OwnerType == "Group" {
+		role := mustGetUserRoleInGroupFromContext(r)
+		if role != "admin" && role != "owner" {
+			http.Error(w, "Permission denied", http.StatusForbidden)
+
+			return
+		}
+	}
+
+	vmID := vm.ID
 
 	m := getVMMutex(uint(vmID))
 

@@ -37,30 +37,6 @@ type UserGroup struct {
 	Role      string // e.g., "member", "admin", "owner"
 }
 
-var lastUserGroupTableUpdate = time.Time{}
-
-func (*UserGroup) AfterUpdate(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*UserGroup) AfterCreate(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func (*UserGroup) AfterDelete(_ *gorm.DB) (err error) {
-	lastUserGroupTableUpdate = time.Now()
-
-	return nil
-}
-
-func GetLastUserGroupUpdate() time.Time {
-	return lastUserGroupTableUpdate
-}
-
 func UpdateGroupByID(groupID uint, name, description string) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var group Group
@@ -104,14 +80,10 @@ type GroupInvitation struct {
 	GroupDescription  string `gorm:"->;-:migration"`
 }
 
-func initGroups() error {
-	return db.AutoMigrate(&Group{}, &UserGroup{}, &GroupInvitation{})
-}
-
 func CreateGroup(name, description string, userID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var group Group
-		if err := tx.Where(&Group{Name: name}).First(&group).Error; err == nil {
+		if err := tx.Where("name = ?", name).First(&group).Error; err == nil {
 			return ErrAlreadyExists
 		} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("failed to check existing group: %w", err)
@@ -352,7 +324,7 @@ func AcceptGroupInvitation(invitationID, userID uint) error {
 
 		var adminResource GroupResource
 
-		err = tx.Where(&GroupResource{GroupID: invitation.GroupID, UserID: adminID}).
+		err = tx.Where("group_id = ? AND user_id = ?", invitation.GroupID, adminID).
 			First(&adminResource).Error
 
 		switch {
@@ -543,7 +515,7 @@ func RemoveUserFromGroup(userID, groupID uint) error {
 
 		var adminResource GroupResource
 
-		err = tx.Where(&GroupResource{GroupID: groupID, UserID: adminID}).
+		err = tx.Where("group_id = ? AND user_id = ?", groupID, adminID).
 			First(&adminResource).Error
 		if err != nil {
 			if errors.Is(err, gorm.ErrRecordNotFound) {
@@ -593,17 +565,6 @@ func DoesUserBelongToGroup(userID, groupID uint) (bool, error) {
 	}
 
 	return count > 0, nil
-}
-
-func CountGroupMembers(groupID uint) (int64, error) {
-	var count int64
-
-	err := db.Model(&UserGroup{}).Where("group_id = ?", groupID).Count(&count).Error
-	if err != nil {
-		return 0, fmt.Errorf("failed to count group members: %w", err)
-	}
-
-	return count, nil
 }
 
 func CountGroupsOwnedByUserID(userID uint) (int64, error) {
@@ -671,10 +632,6 @@ type GroupResource struct {
 	Username string `gorm:"->;-:migration"`
 }
 
-func initGroupResources() error {
-	return db.AutoMigrate(&GroupResource{})
-}
-
 func GetGroupResourceLimits(groupID uint) (ResourcesWithNets, error) {
 	var res ResourcesWithNets
 
@@ -709,7 +666,7 @@ func getFreeResourcesForUserIDTransaction(tx *gorm.DB, userID uint) (FreeResourc
 
 	err := tx.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: userID, OwnerType: "User"}).Scan(&used).Error
+		Where("owner_id = ? AND owner_type = ?", userID, "User").Scan(&used).Error
 	if err != nil {
 		return FreeResourcesWithNets{}, fmt.Errorf("failed to get user VM resources: %w", err)
 	}
@@ -717,7 +674,7 @@ func getFreeResourcesForUserIDTransaction(tx *gorm.DB, userID uint) (FreeResourc
 	var usedNets int64
 
 	err = tx.Model(&Net{}).
-		Where(&Net{OwnerID: userID, OwnerType: "User"}).
+		Where("owner_id = ? AND owner_type = ?", userID, "User").
 		Count(&usedNets).Error
 	if err != nil {
 		return FreeResourcesWithNets{}, fmt.Errorf("failed to get user Net resources: %w", err)
@@ -758,7 +715,7 @@ func SetGroupResourcesByAdmin(groupID, cores, ram, disk, nets uint) error {
 			return fmt.Errorf("failed to get admin user ID: %w", err)
 		}
 
-		err = tx.Where(&GroupResource{GroupID: groupID, UserID: adminID}).
+		err = tx.Where("group_id = ? AND user_id = ?", groupID, adminID).
 			First(&groupResource).Error
 		if err != nil {
 			if !errors.Is(err, gorm.ErrRecordNotFound) {
@@ -802,9 +759,20 @@ func SetGroupResourcesByUserID(groupID, userID uint, newResources ResourcesWithN
 			return nil
 		}
 
+		var members int64
+
+		err = tx.Model(&UserGroup{}).Where("user_id = ? AND group_id = ?", userID, groupID).Count(&members).Error
+		if err != nil {
+			return fmt.Errorf("failed to check group membership: %w", err)
+		}
+
+		if members == 0 {
+			return ErrNotFound
+		}
+
 		var currentResources GroupResource
 
-		err = tx.Where(&GroupResource{GroupID: groupID, UserID: userID}).First(&currentResources).Error
+		err = tx.Where("group_id = ? AND user_id = ?", groupID, userID).First(&currentResources).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return fmt.Errorf("failed to find group resource: %w", err)
 		}
@@ -897,12 +865,12 @@ func revokeGroupResourcesTransaction(tx *gorm.DB, groupID, userID uint) error {
 
 	if userID == adminID {
 		// Admin user, no resources to revoke
-		return tx.Delete(&GroupResource{GroupID: groupID, UserID: userID}).Error
+		return tx.Where("group_id = ? AND user_id = ?", groupID, userID).Delete(&GroupResource{}).Error
 	}
 
 	var currentResources GroupResource
 
-	err = tx.Where(&GroupResource{GroupID: groupID, UserID: userID}).First(&currentResources).Error
+	err = tx.Where("group_id = ? AND user_id = ?", groupID, userID).First(&currentResources).Error
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			// No resources to revoke
@@ -946,7 +914,7 @@ func revokeGroupResourcesTransaction(tx *gorm.DB, groupID, userID uint) error {
 func getUsedAndMaxResourcesForGroupID(tx *gorm.DB, groupID uint) (usedResources ResourcesWithNets, maxResources ResourcesWithNets, err error) {
 	err = tx.Model(&VM{}).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk").
-		Where(&VM{OwnerID: groupID, OwnerType: "Group"}).Scan(&usedResources).Error
+		Where("owner_id = ? AND owner_type = ?", groupID, "Group").Scan(&usedResources).Error
 	if err != nil {
 		return ResourcesWithNets{}, ResourcesWithNets{}, fmt.Errorf("failed to get group VM resources: %w", err)
 	}
@@ -954,7 +922,7 @@ func getUsedAndMaxResourcesForGroupID(tx *gorm.DB, groupID uint) (usedResources 
 	var usedNets int64
 
 	err = tx.Model(&Net{}).
-		Where(&Net{OwnerID: groupID, OwnerType: "Group"}).
+		Where("owner_id = ? AND owner_type = ?", groupID, "Group").
 		Count(&usedNets).Error
 	if err != nil {
 		return ResourcesWithNets{}, ResourcesWithNets{}, fmt.Errorf("failed to get group net resources: %w", err)
@@ -1004,7 +972,7 @@ func GetUserGroupResourcesByUserID(userID uint) (ResourcesWithNets, error) {
 	var res ResourcesWithNets
 
 	err := db.Model(&GroupResource{}).
-		Where(&GroupResource{UserID: userID}).
+		Where("user_id = ?", userID).
 		Select("SUM(cores) as cores, SUM(ram) as ram, SUM(disk) as disk, SUM(nets) as nets").
 		Scan(&res).Error
 	if err != nil {

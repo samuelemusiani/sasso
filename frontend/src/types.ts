@@ -24,6 +24,10 @@ export interface User {
   max_ram?: number
   max_disk?: number
   max_nets?: number
+  donated_cores?: number
+  donated_ram?: number
+  donated_disk?: number
+  donated_nets?: number
 }
 
 export interface Realm {
@@ -42,6 +46,7 @@ export interface LDAPRealm extends Realm {
   maintainer_group_dn: string
   admin_group_dn: string
   mail_attribute: string
+  username_attribute: string
 }
 
 export interface Net {
@@ -51,7 +56,6 @@ export interface Net {
   status: string
   subnet: string
   gateway: string
-  broadcast: string
   group_id?: number
   group_name?: string
   group_role?: string

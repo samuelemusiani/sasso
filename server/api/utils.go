@@ -223,6 +223,14 @@ func validateInterfaceOwnership() func(http.Handler) http.Handler {
 				return
 			}
 
+			// The interface must belong to the VM of the path, otherwise the
+			// handlers would check the role and lifetime of a different VM
+			if uint64(iface.VMID) != mustGetVMFromContext(r).ID {
+				http.Error(w, "interface not found", http.StatusNotFound)
+
+				return
+			}
+
 			n, err := db.GetNetByID(iface.VNetID)
 			if err != nil {
 				http.Error(w, "vnet not found", http.StatusBadRequest)

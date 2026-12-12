@@ -98,7 +98,7 @@ function deleteVM(vmid: number) {
     })
     .catch((err) => {
       console.error('Failed to delete VM:', err)
-      toastError('Failed to delete VM')
+      toastError('Failed to delete VM: ' + err.response?.data)
     })
 }
 

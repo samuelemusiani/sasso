@@ -18,20 +18,15 @@ type BackupRequest struct {
 	Volid  *string `gorm:"default:null"`
 	VMID   uint    `gorm:"not null"`
 
+	// Failed attempts of the worker before a Proxmox task existed
+	Attempts uint `gorm:"not null;default:0"`
+
 	OwnerID   uint   `gorm:"not null;index"`
 	OwnerType string `gorm:"not null;index"`
 
 	// For creation
 	Name  string `gorm:"not null"`
 	Notes string `gorm:"not null"`
-}
-
-func initBackupRequests() error {
-	if err := db.AutoMigrate(&BackupRequest{}); err != nil {
-		return fmt.Errorf("failed to migrate backup_requests table: %w", err)
-	}
-
-	return nil
 }
 
 func GetBackupRequestByID(id uint) (*BackupRequest, error) {
@@ -98,10 +93,25 @@ func UpdateBackupRequestStatus(id uint, status string) error {
 	return nil
 }
 
+// CountBackupRequestAttempt counts a failed attempt of a pending request and
+// fails it at the maxAttempts-th.
+func CountBackupRequestAttempt(id uint, maxAttempts uint) error {
+	err := db.Model(&BackupRequest{}).Where("id = ? AND status = ?", id, "pending").
+		Updates(map[string]any{
+			"attempts": gorm.Expr("attempts + 1"),
+			"status":   gorm.Expr("CASE WHEN attempts + 1 >= ? THEN 'failed' ELSE status END", maxAttempts),
+		}).Error
+	if err != nil {
+		return fmt.Errorf("failed to count backup request attempt: %w", err)
+	}
+
+	return nil
+}
+
 func GetBackupRequestWithStatusAndType(status, t string) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	result := db.Where(&BackupRequest{Status: status, Type: t}).Find(&backupRequests)
+	result := db.Where("status = ? AND type = ?", status, t).Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by status and type: %w", result.Error)
 	}
@@ -128,16 +138,16 @@ func GetBackupRequestsByGroupID(groupID uint, status string, vmid uint) ([]Backu
 func getBackupRequestsByOwnerID(ownerID uint, ownerType, status string, vmid uint) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	searchCriteria := &BackupRequest{OwnerID: ownerID, OwnerType: ownerType}
+	q := db.Where("owner_id = ? AND owner_type = ?", ownerID, ownerType)
 	if status != "" {
-		searchCriteria.Status = status
+		q = q.Where("status = ?", status)
 	}
 
 	if vmid != 0 {
-		searchCriteria.VMID = vmid
+		q = q.Where("vm_id = ?", vmid)
 	}
 
-	result := db.Where(&searchCriteria).Find(&backupRequests)
+	result := q.Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by owner ID: %w", result.Error)
 	}
@@ -149,7 +159,7 @@ func IsAPendingBackupRequest(vmID uint) (bool, error) {
 	var count int64
 
 	result := db.Model(&BackupRequest{}).
-		Where(&BackupRequest{ID: vmID, Type: "pending"}).
+		Where("vm_id = ? AND status = ?", vmID, "pending").
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check for pending backup request: %w", result.Error)
@@ -162,7 +172,7 @@ func IsAPendingBackupRequestWithVolid(vmID uint, volid string) (bool, error) {
 	var count int64
 
 	result := db.Model(&BackupRequest{}).
-		Where(&BackupRequest{ID: vmID, Volid: &volid, Type: "pending"}).
+		Where("vm_id = ? AND volid = ? AND status = ?", vmID, volid, "pending").
 		Count(&count)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to check for pending backup request with volid: %w", result.Error)
@@ -174,7 +184,7 @@ func IsAPendingBackupRequestWithVolid(vmID uint, volid string) (bool, error) {
 func GetBackupRequestsByVMIDStatusAndType(vmID uint, status, t string) ([]BackupRequest, error) {
 	var backupRequests []BackupRequest
 
-	result := db.Where(&BackupRequest{VMID: vmID, Status: status, Type: t}).Find(&backupRequests)
+	result := db.Where("vm_id = ? AND status = ? AND type = ?", vmID, status, t).Find(&backupRequests)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get backup requests by VM ID, status and type: %w", result.Error)
 	}

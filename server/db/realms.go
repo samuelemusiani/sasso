@@ -34,15 +34,11 @@ type LDAPRealm struct {
 	MaintainerGroupDN string `gorm:"not null"`
 	AdminGroupDN      string `gorm:"not null"`
 
-	MailAttribute string `gorm:"not null;default:'mail'"`
+	MailAttribute     string `gorm:"not null;default:'mail'"`
+	UsernameAttribute string `gorm:"not null;default:'uid'"`
 }
 
 func initRealms() error {
-	err := db.AutoMigrate(&Realm{}, &LDAPRealm{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate realms table: %w", err)
-	}
-
 	var localRealm Realm
 
 	result := db.First(&localRealm, "name = ?", "Local")

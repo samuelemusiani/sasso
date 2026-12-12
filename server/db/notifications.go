@@ -13,7 +13,7 @@ type Notification struct {
 	CreatedAt time.Time
 	UpdatedAt time.Time
 
-	Status  string `gorm:"not null;default:'pending','sent'"`
+	Status  string `gorm:"not null"`
 	Body    string `gorm:"type:text;not null"`
 	Subject string `gorm:"type:varchar(255);not null"`
 
@@ -23,19 +23,9 @@ type Notification struct {
 	UserID uint `gorm:"not null"`
 }
 
-func initNotifications() error {
-	if err := db.AutoMigrate(&Notification{}); err != nil {
-		return fmt.Errorf("failed to migrate notifications table: %w", err)
-	}
-
-	logger.Debug("Notifications table migrated successfully")
-
-	return nil
-}
-
 func GetPendingNotifications() ([]Notification, error) {
 	var notifs []Notification
-	if err := db.Where(&Notification{Status: "pending"}).Find(&notifs).Error; err != nil {
+	if err := db.Where("status = ?", "pending").Order("id").Find(&notifs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get pending notifications: %w", err)
 	}
 
@@ -79,16 +69,6 @@ type TelegramBot struct {
 	Enabled   bool   `gorm:"not null;default:true"`
 }
 
-func initTelegramBots() error {
-	if err := db.AutoMigrate(&TelegramBot{}); err != nil {
-		return fmt.Errorf("failed to migrate telegram_bots table: %w", err)
-	}
-
-	logger.Debug("Telegram bots table migrated successfully")
-
-	return nil
-}
-
 func GetTelegramBotsByUserID(userID uint) ([]TelegramBot, error) {
 	var bots []TelegramBot
 	if err := db.Where("user_id = ?", userID).Find(&bots).Error; err != nil {
@@ -107,7 +87,7 @@ func GetEnabledTelegramBotsByUserID(userID uint) ([]TelegramBot, error) {
 	return bots, nil
 }
 
-func CreateTelegramBot(name, notes, token, chatID string, userID uint) error {
+func CreateTelegramBot(name, notes, token, chatID string, userID, maxBots uint) error {
 	bot := &TelegramBot{
 		Name:   name,
 		Notes:  notes,
@@ -115,11 +95,30 @@ func CreateTelegramBot(name, notes, token, chatID string, userID uint) error {
 		ChatID: chatID,
 		UserID: userID,
 	}
-	if err := db.Create(bot).Error; err != nil {
-		return fmt.Errorf("failed to create telegram bot: %w", err)
-	}
 
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("sasso:telegram-bots:%d", userID)).Error
+		if err != nil {
+			return fmt.Errorf("failed to lock telegram bots of user: %w", err)
+		}
+
+		var count int64
+
+		err = tx.Model(&TelegramBot{}).Where("user_id = ?", userID).Count(&count).Error
+		if err != nil {
+			return fmt.Errorf("failed to count telegram bots of user: %w", err)
+		}
+
+		if count >= int64(maxBots) {
+			return ErrInsufficientResources
+		}
+
+		if err := tx.Create(bot).Error; err != nil {
+			return fmt.Errorf("failed to create telegram bot: %w", err)
+		}
+
+		return nil
+	})
 }
 
 func DeleteTelegramBot(id uint, userID uint) error {

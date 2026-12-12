@@ -9,6 +9,8 @@ import (
 	"time"
 
 	"github.com/luthermonson/go-proxmox"
+	"github.com/seancfoley/ipaddress-go/ipaddr"
+	"samuelemusiani/sasso/server/db"
 )
 
 const base62Alphabet = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
@@ -34,22 +36,6 @@ func EncodeBase62(num uint32) string {
 	}
 
 	return string(runes)
-}
-
-// DecodeBase62 decodes a base62 string into a uint32
-func DecodeBase62(s string) (uint32, error) {
-	var num uint32
-
-	for _, c := range s {
-		index := strings.IndexRune(base62Alphabet, c)
-		if index == -1 {
-			return 0, fmt.Errorf("invalid character: %c", c)
-		}
-
-		num = num*62 + uint32(index)
-	}
-
-	return num, nil
 }
 
 var (
@@ -246,11 +232,17 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) (b
 		return waitForProxmoxTaskCompletion(parentCtx, t)
 	}
 
-	if !isSuccessful {
-		return false, errors.New("task failed")
+	if isSuccessful {
+		return true, nil
 	}
 
-	return true, nil
+	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
+		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
+
+		return true, nil
+	}
+
+	return false, fmt.Errorf("task failed: %s", t.ExitStatus)
 }
 
 func getProxmoxCluster(parentCtx context.Context, client *proxmox.Client) (*proxmox.Cluster, error) {
@@ -356,4 +348,14 @@ func getProxmoxStorageBackups(parentCtx context.Context, s *proxmox.Storage, vmi
 	}
 
 	return content, nil
+}
+
+func ipConfigValue(iface *db.Interface) string {
+	v := "ip=" + iface.IPAdd
+
+	if iface.Gateway != "" {
+		v += ",gw=" + ipaddr.NewIPAddressString(iface.Gateway).GetAddress().WithoutPrefixLen().String()
+	}
+
+	return v
 }

@@ -19,13 +19,6 @@ type Rule struct {
 	DestSubnet string
 }
 
-func ConstructAllowRule(srcIP, destSubnet string) Rule {
-	return Rule{
-		SrcIP:      srcIP,
-		DestSubnet: destSubnet,
-	}
-}
-
 type Firewall interface {
 	CreateAllowRule(srcIP, destSubnet string) Rule
 	ApplyRules(rules []Rule) error
