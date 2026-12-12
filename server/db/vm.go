@@ -19,7 +19,7 @@ type VM struct {
 	Notes    string `gorm:"type:text;not null;default:''"`
 	Cores    uint   `gorm:"not null;default:1"`
 	RAM      uint   `gorm:"not null;default:1024"`
-	Disk     uint   `gorm:"not null;default:4"`
+	Disk     uint   `gorm:"not null"`
 	Template string `gorm:"not null"`
 
 	LifeTime time.Time `gorm:"not null"`

@@ -46,6 +46,7 @@ var (
 
 	vmMinCores uint = 1
 	vmMinRAM   uint = 512 // in MB
+	vmMinDisk  uint = 1   // in GB
 
 	AllVMStates = []VMStatus{
 		VMStatusRunning,
@@ -262,6 +263,10 @@ func NewVM(ownerType OwnerType, ownerID uint, userID uint, req NewVMRequest) (*V
 
 	if req.RAM < vmMinRAM {
 		return nil, errors.Join(ErrInvalidVMParam, errors.New("ram must be at least 512 MB"))
+	}
+
+	if req.Disk < vmMinDisk {
+		return nil, errors.Join(ErrInvalidVMParam, errors.New("disk must be at least 1 GB"))
 	}
 
 	template, ok := VMTemplates[req.Template]
@@ -823,14 +828,20 @@ func verifyVMTemplate(ctx context.Context, templateName string, node *goprox.Nod
 	}
 
 	s, ok := vm.VirtualMachineConfig.SCSIs["scsi0"]
-	if ok {
-		size, err := getSizeFromStorageString(s)
-		if err != nil {
-			return fmt.Errorf("failed to parse storage from VM config. vmid = %d. storage = %s. %w", template.VMID, s, err)
-		}
-
-		template.DiskSize = size
+	if !ok {
+		return fmt.Errorf("template must have a scsi0 disk. vmid = %d", template.VMID)
 	}
+
+	size, err := getSizeFromStorageString(s)
+	if err != nil {
+		return fmt.Errorf("failed to parse storage from VM config. vmid = %d. storage = %s. %w", template.VMID, s, err)
+	}
+
+	if size == 0 {
+		return fmt.Errorf("template disk size must be at least 1 GB. vmid = %d", template.VMID)
+	}
+
+	template.DiskSize = size
 
 	template.VM = vm
 
