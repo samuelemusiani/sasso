@@ -28,16 +28,6 @@ type PortForward struct {
 	Group bool   `gorm:"->;-:migration"`
 }
 
-func initPortForwards() error {
-	if err := db.AutoMigrate(&PortForward{}); err != nil {
-		return fmt.Errorf("failed to migrate port forwards table: %w", err)
-	}
-
-	logger.Debug("Port forwards table migrated successfully")
-
-	return nil
-}
-
 func GetPortForwardsWithNames() ([]PortForward, error) {
 	var portForwards []PortForward
 

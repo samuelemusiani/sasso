@@ -40,16 +40,6 @@ type Net struct {
 	Interfaces   []Interface   `gorm:"foreignKey:VNetID;constraint:OnDelete:CASCADE"`
 }
 
-func initNetworks() error {
-	if err := db.AutoMigrate(&Net{}); err != nil {
-		return fmt.Errorf("failed to migrate networks table: %w", err)
-	}
-
-	logger.Debug("Networks table migrated successfully")
-
-	return nil
-}
-
 func GetNetByID(id uint) (*Net, error) {
 	var net Net
 	if err := db.First(&net, id).Error; err != nil {

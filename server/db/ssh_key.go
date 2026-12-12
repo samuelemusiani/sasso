@@ -19,15 +19,6 @@ type SSHKey struct {
 	Global bool   `gorm:"default:false"`
 }
 
-func initSSHKeys() error {
-	err := db.AutoMigrate(&SSHKey{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate SSHKeys table: %w", err)
-	}
-
-	return nil
-}
-
 func GetSSHKeysByUserID(userID uint) ([]SSHKey, error) {
 	var keys []SSHKey
 

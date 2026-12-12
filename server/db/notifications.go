@@ -23,16 +23,6 @@ type Notification struct {
 	UserID uint `gorm:"not null"`
 }
 
-func initNotifications() error {
-	if err := db.AutoMigrate(&Notification{}); err != nil {
-		return fmt.Errorf("failed to migrate notifications table: %w", err)
-	}
-
-	logger.Debug("Notifications table migrated successfully")
-
-	return nil
-}
-
 func GetPendingNotifications() ([]Notification, error) {
 	var notifs []Notification
 	if err := db.Where("status = ?", "pending").Order("id").Find(&notifs).Error; err != nil {
@@ -77,16 +67,6 @@ type TelegramBot struct {
 	ChatID    string `gorm:"type:varchar(255);not null"`
 	UserID    uint   `gorm:"not null"`
 	Enabled   bool   `gorm:"not null;default:true"`
-}
-
-func initTelegramBots() error {
-	if err := db.AutoMigrate(&TelegramBot{}); err != nil {
-		return fmt.Errorf("failed to migrate telegram_bots table: %w", err)
-	}
-
-	logger.Debug("Telegram bots table migrated successfully")
-
-	return nil
 }
 
 func GetTelegramBotsByUserID(userID uint) ([]TelegramBot, error) {

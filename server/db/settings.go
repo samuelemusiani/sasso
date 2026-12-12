@@ -35,16 +35,6 @@ type Setting struct {
 	TelegramLifetimeOfVMExpiredNotification  bool `gorm:"not null;default:true"`
 }
 
-func initSettings() error {
-	if err := db.AutoMigrate(&Setting{}); err != nil {
-		return fmt.Errorf("failed to migrate settings table: %w", err)
-	}
-
-	logger.Debug("Settings table migrated successfully")
-
-	return nil
-}
-
 func GetSettingsByUserID(userID uint) (*Setting, error) {
 	var setting Setting
 	if err := db.Where("user_id = ?", userID).First(&setting).Error; err != nil {

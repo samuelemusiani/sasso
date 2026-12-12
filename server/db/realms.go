@@ -39,11 +39,6 @@ type LDAPRealm struct {
 }
 
 func initRealms() error {
-	err := db.AutoMigrate(&Realm{}, &LDAPRealm{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate realms table: %w", err)
-	}
-
 	var localRealm Realm
 
 	result := db.First(&localRealm, "name = ?", "Local")

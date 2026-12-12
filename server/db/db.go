@@ -71,6 +71,11 @@ func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits
 		return fmt.Errorf("failed to initialize error metrics plugin: %w", err)
 	}
 
+	err = migrate()
+	if err != nil {
+		return err
+	}
+
 	err = initGlobals()
 	if err != nil {
 		return fmt.Errorf("failed to initialize globals: %w", err)
@@ -81,74 +86,9 @@ func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits
 		return fmt.Errorf("failed to initialize realms: %w", err)
 	}
 
-	err = initBackupRequests()
-	if err != nil {
-		return fmt.Errorf("failed to initialize backup requests: %w", err)
-	}
-
-	err = initNotifications()
-	if err != nil {
-		return fmt.Errorf("failed to initialize notifications: %w", err)
-	}
-
-	err = initGroupResources()
-	if err != nil {
-		return fmt.Errorf("failed to initialize group resources: %w", err)
-	}
-
-	err = initWireguardPeers()
-	if err != nil {
-		return fmt.Errorf("failed to initialize wireguard config: %w", err)
-	}
-
-	err = initVMExpirationNotifications()
-	if err != nil {
-		return fmt.Errorf("failed to initialize VM expiration notifications: %w", err)
-	}
-
-	err = initGroups()
-	if err != nil {
-		return fmt.Errorf("failed to initialize groups: %w", err)
-	}
-
-	err = initSettings()
-	if err != nil {
-		return fmt.Errorf("failed to initialize settings: %w", err)
-	}
-
 	err = initUsers()
 	if err != nil {
 		return fmt.Errorf("failed to initialize users: %w", err)
-	}
-
-	err = initVMs()
-	if err != nil {
-		return fmt.Errorf("failed to initialize VMs: %w", err)
-	}
-
-	err = initPortForwards()
-	if err != nil {
-		return fmt.Errorf("failed to initialize port forwards: %w", err)
-	}
-
-	err = initNetworks()
-	if err != nil {
-		return fmt.Errorf("failed to initialize networks: %w", err)
-	}
-
-	err = initInterfaces()
-	if err != nil {
-		return fmt.Errorf("failed to initialize interfaces: %w", err)
-	}
-
-	err = initSSHKeys()
-	if err != nil {
-		return fmt.Errorf("failed to initialize ssh keys: %w", err)
-	}
-
-	err = initTelegramBots()
-	if err != nil {
-		return fmt.Errorf("failed to initialize telegram bots: %w", err)
 	}
 
 	return nil
@@ -161,11 +101,6 @@ type Globals struct {
 }
 
 func initGlobals() error {
-	err := db.AutoMigrate(&Globals{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate globals table: %w", err)
-	}
-
 	var globals Globals
 	db.First(&globals)
 
@@ -178,7 +113,7 @@ func initGlobals() error {
 	logger.Info("Database version mismatch", "old", globals.Version, "current", currentVersion)
 	globals.Version = currentVersion
 
-	err = db.Save(&globals).Error
+	err := db.Save(&globals).Error
 	if err != nil {
 		return fmt.Errorf("failed to update database version: %w", err)
 	}

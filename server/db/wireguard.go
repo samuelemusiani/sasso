@@ -27,10 +27,6 @@ type WireguardPeer struct {
 	UserID uint `gorm:"not null;index"`
 }
 
-func initWireguardPeers() error {
-	return db.AutoMigrate(&WireguardPeer{})
-}
-
 func GetWireguardPeerByUserID(userID uint) ([]WireguardPeer, error) {
 	var vpnConfigs []WireguardPeer
 

@@ -84,11 +84,6 @@ func getLocalRealmIDTransaction(tx *gorm.DB) (uint, error) {
 }
 
 func initUsers() error {
-	err := db.AutoMigrate(&User{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate users table: %w", err)
-	}
-
 	var adminUser User
 
 	result := db.First(&adminUser, "username = ?", "admin")

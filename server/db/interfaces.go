@@ -31,16 +31,6 @@ type Interface struct {
 	GroupRole string `gorm:"->;-:migration"` // Role of the user in the group
 }
 
-func initInterfaces() error {
-	if err := db.AutoMigrate(&Interface{}); err != nil {
-		return fmt.Errorf("failed to migrate interfaces table: %w", err)
-	}
-
-	logger.Debug("Interfaces table migrated successfully")
-
-	return nil
-}
-
 func GetInterfaceByID(id uint) (*Interface, error) {
 	var iface Interface
 	if err := db.First(&iface, id).Error; err != nil {

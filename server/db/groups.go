@@ -80,10 +80,6 @@ type GroupInvitation struct {
 	GroupDescription  string `gorm:"->;-:migration"`
 }
 
-func initGroups() error {
-	return db.AutoMigrate(&Group{}, &UserGroup{}, &GroupInvitation{})
-}
-
 func CreateGroup(name, description string, userID uint) error {
 	return db.Transaction(func(tx *gorm.DB) error {
 		var group Group
@@ -634,10 +630,6 @@ type GroupResource struct {
 	GroupID  uint   `gorm:"primaryKey"`
 	UserID   uint   `gorm:"primaryKey"`
 	Username string `gorm:"->;-:migration"`
-}
-
-func initGroupResources() error {
-	return db.AutoMigrate(&GroupResource{})
 }
 
 func GetGroupResourceLimits(groupID uint) (ResourcesWithNets, error) {

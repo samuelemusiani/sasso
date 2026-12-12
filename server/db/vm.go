@@ -39,15 +39,6 @@ type Resources struct {
 	Disk  uint `gorm:"not null"`
 }
 
-func initVMs() error {
-	err := db.AutoMigrate(&VM{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate VMs table: %w", err)
-	}
-
-	return nil
-}
-
 func GetVMsByUserID(userID uint) ([]VM, error) {
 	var vms []VM
 
@@ -525,15 +516,6 @@ type VMExpirationNotification struct {
 	// LifeTime is the VM lifetime this notification was written for. After a
 	// renewal the old rows no longer match and are ignored.
 	LifeTime time.Time
-}
-
-func initVMExpirationNotifications() error {
-	err := db.AutoMigrate(&VMExpirationNotification{})
-	if err != nil {
-		return fmt.Errorf("failed to migrate VMExpirationNotifications table: %w", err)
-	}
-
-	return nil
 }
 
 func NewVMExpirationNotification(vmID uint64, daysBefore uint, lifeTime time.Time) (*VMExpirationNotification, error) {

@@ -29,14 +29,6 @@ type BackupRequest struct {
 	Notes string `gorm:"not null"`
 }
 
-func initBackupRequests() error {
-	if err := db.AutoMigrate(&BackupRequest{}); err != nil {
-		return fmt.Errorf("failed to migrate backup_requests table: %w", err)
-	}
-
-	return nil
-}
-
 func GetBackupRequestByID(id uint) (*BackupRequest, error) {
 	var backupRequest BackupRequest
 
