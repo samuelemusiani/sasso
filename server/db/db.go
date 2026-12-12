@@ -76,11 +76,6 @@ func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits
 		return err
 	}
 
-	err = initGlobals()
-	if err != nil {
-		return fmt.Errorf("failed to initialize globals: %w", err)
-	}
-
 	err = initRealms()
 	if err != nil {
 		return fmt.Errorf("failed to initialize realms: %w", err)
@@ -89,33 +84,6 @@ func Init(dbLogger *slog.Logger, c config.Database, newUser config.NewUserLimits
 	err = initUsers()
 	if err != nil {
 		return fmt.Errorf("failed to initialize users: %w", err)
-	}
-
-	return nil
-}
-
-type Globals struct {
-	gorm.Model
-
-	Version string
-}
-
-func initGlobals() error {
-	var globals Globals
-	db.First(&globals)
-
-	currentVersion := "0.0.1"
-
-	if globals.Version == currentVersion {
-		return nil
-	}
-
-	logger.Info("Database version mismatch", "old", globals.Version, "current", currentVersion)
-	globals.Version = currentVersion
-
-	err := db.Save(&globals).Error
-	if err != nil {
-		return fmt.Errorf("failed to update database version: %w", err)
 	}
 
 	return nil
