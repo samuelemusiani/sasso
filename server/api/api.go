@@ -541,6 +541,14 @@ func checkLimitsConfig(c config.Limits) error {
 		return errors.New("limits max pending invitations per user cannot be zero")
 	}
 
+	if c.MaxSSHKeysPerUser == 0 {
+		return errors.New("limits max ssh keys per user cannot be zero")
+	}
+
+	if c.MaxTelegramBotsPerUser == 0 {
+		return errors.New("limits max telegram bots per user cannot be zero")
+	}
+
 	return nil
 }
 

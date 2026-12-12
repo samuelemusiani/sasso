@@ -132,6 +132,10 @@ max_groups_per_user = 20
 max_wireguard_profiles_per_user = 2
 # Maximum number of pending group invitations a user can have sent
 max_pending_invitations_per_user = 30
+# Maximum number of personal SSH keys per user
+max_ssh_keys_per_user = 10
+# Maximum number of Telegram bots per user
+max_telegram_bots_per_user = 5
 
 # Limits given to a user when the account is created. An admin can change
 # them per user afterwards.

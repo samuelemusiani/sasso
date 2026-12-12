@@ -107,10 +107,16 @@ func addSSHKey(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	key, err := db.CreateSSHKey(req.Name, canonKey, userID)
+	key, err := db.CreateSSHKey(req.Name, canonKey, userID, limitsConfig.MaxSSHKeysPerUser)
 	if err != nil {
 		if errors.Is(err, db.ErrAlreadyExists) {
 			http.Error(w, "SSH key already exists", http.StatusConflict)
+
+			return
+		}
+
+		if errors.Is(err, db.ErrInsufficientResources) {
+			http.Error(w, "Maximum number of SSH keys reached", http.StatusConflict)
 
 			return
 		}

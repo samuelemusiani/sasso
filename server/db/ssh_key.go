@@ -31,7 +31,7 @@ func initSSHKeys() error {
 func GetSSHKeysByUserID(userID uint) ([]SSHKey, error) {
 	var keys []SSHKey
 
-	result := db.Where("user_id = ?", userID).Find(&keys)
+	result := db.Where("user_id = ? AND global = false", userID).Find(&keys)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get SSH keys by user ID: %w", result.Error)
 	}
@@ -50,7 +50,7 @@ func GetGlobalSSHKeys() ([]SSHKey, error) {
 	return keys, nil
 }
 
-func CreateSSHKey(name string, key string, userID uint) (*SSHKey, error) {
+func CreateSSHKey(name string, key string, userID, maxKeys uint) (*SSHKey, error) {
 	sshKey := &SSHKey{
 		Name:   name,
 		Key:    key,
@@ -58,9 +58,25 @@ func CreateSSHKey(name string, key string, userID uint) (*SSHKey, error) {
 	}
 
 	err := db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("sasso:ssh-keys:%d", userID)).Error
+		if err != nil {
+			return fmt.Errorf("failed to lock SSH keys of user: %w", err)
+		}
+
+		var count int64
+
+		err = tx.Model(&SSHKey{}).Where("user_id = ? AND global = false", userID).Count(&count).Error
+		if err != nil {
+			return fmt.Errorf("failed to count SSH keys of user: %w", err)
+		}
+
+		if count >= int64(maxKeys) {
+			return ErrInsufficientResources
+		}
+
 		// We allow to add the same key for personal and global, but not to add
 		// the same key twice for the same user in the same scope (personal or global)
-		err := tx.Where("key = ? AND user_id = ? AND global = ?", key, userID, false).
+		err = tx.Where("key = ? AND user_id = ? AND global = ?", key, userID, false).
 			First(&SSHKey{}).Error
 		if err == nil {
 			return ErrAlreadyExists
@@ -115,7 +131,7 @@ func CreateGlobalSSHKey(name string, key string) (*SSHKey, error) {
 }
 
 func DeleteSSHKey(id uint, userID uint) error {
-	result := db.Where("id = ? AND user_id = ?", id, userID).Delete(&SSHKey{})
+	result := db.Where("id = ? AND user_id = ? AND global = false", id, userID).Delete(&SSHKey{})
 	if result.Error != nil {
 		return fmt.Errorf("failed to delete SSH key: %w", result.Error)
 	}
@@ -146,7 +162,7 @@ func GetSSHKeysByGroupID(groupID uint) ([]SSHKey, error) {
 	result := db.Table("ssh_keys").
 		Select("ssh_keys.*").
 		Joins("JOIN user_groups ON ssh_keys.user_id = user_groups.user_id").
-		Where("user_groups.group_id = ?", groupID).
+		Where("user_groups.group_id = ? AND ssh_keys.global = false", groupID).
 		Order("ssh_keys.id ASC").
 		Find(&keys)
 	if result.Error != nil {

@@ -107,7 +107,7 @@ func GetEnabledTelegramBotsByUserID(userID uint) ([]TelegramBot, error) {
 	return bots, nil
 }
 
-func CreateTelegramBot(name, notes, token, chatID string, userID uint) error {
+func CreateTelegramBot(name, notes, token, chatID string, userID, maxBots uint) error {
 	bot := &TelegramBot{
 		Name:   name,
 		Notes:  notes,
@@ -115,11 +115,30 @@ func CreateTelegramBot(name, notes, token, chatID string, userID uint) error {
 		ChatID: chatID,
 		UserID: userID,
 	}
-	if err := db.Create(bot).Error; err != nil {
-		return fmt.Errorf("failed to create telegram bot: %w", err)
-	}
 
-	return nil
+	return db.Transaction(func(tx *gorm.DB) error {
+		err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", fmt.Sprintf("sasso:telegram-bots:%d", userID)).Error
+		if err != nil {
+			return fmt.Errorf("failed to lock telegram bots of user: %w", err)
+		}
+
+		var count int64
+
+		err = tx.Model(&TelegramBot{}).Where("user_id = ?", userID).Count(&count).Error
+		if err != nil {
+			return fmt.Errorf("failed to count telegram bots of user: %w", err)
+		}
+
+		if count >= int64(maxBots) {
+			return ErrInsufficientResources
+		}
+
+		if err := tx.Create(bot).Error; err != nil {
+			return fmt.Errorf("failed to create telegram bot: %w", err)
+		}
+
+		return nil
+	})
 }
 
 func DeleteTelegramBot(id uint, userID uint) error {

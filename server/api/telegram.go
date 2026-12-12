@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"regexp"
 	"strconv"
+	"sync"
+	"time"
+	"unicode/utf8"
 
 	"github.com/go-chi/chi/v5"
 	"samuelemusiani/sasso/server/db"
@@ -90,7 +93,19 @@ func createTelegramBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err := db.CreateTelegramBot(req.Name, req.Notes, req.Token, req.ChatID, userID)
+	if utf8.RuneCountInString(req.Notes) > 256 {
+		http.Error(w, "Notes must be at most 256 characters", http.StatusBadRequest)
+
+		return
+	}
+
+	err := db.CreateTelegramBot(req.Name, req.Notes, req.Token, req.ChatID, userID, limitsConfig.MaxTelegramBotsPerUser)
+	if errors.Is(err, db.ErrInsufficientResources) {
+		http.Error(w, "Maximum number of Telegram bots reached", http.StatusConflict)
+
+		return
+	}
+
 	if err != nil {
 		logger.Error("Failed to create telegram bot", "userID", userID, "error", err)
 		http.Error(w, "Failed to create telegram bot", http.StatusInternalServerError)
@@ -156,6 +171,12 @@ func testTelegramBot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !telegramTests.allow(userID) {
+		http.Error(w, "At most one test notification per minute", http.StatusTooManyRequests)
+
+		return
+	}
+
 	err = notify.SendTestBotNotification(bot, "Test notification from Sasso")
 	if err != nil {
 		logger.Error("Failed to send test notification", "botID", botID, "userID", userID, "error", err)
@@ -165,6 +186,35 @@ func testTelegramBot(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// telegramTestLimiter allows one test notification per user per minute
+type telegramTestLimiter struct {
+	mu   sync.Mutex
+	last map[uint]time.Time
+}
+
+var telegramTests = telegramTestLimiter{mu: sync.Mutex{}, last: map[uint]time.Time{}}
+
+func (l *telegramTestLimiter) allow(userID uint) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+
+	now := time.Now()
+
+	for id, t := range l.last {
+		if now.Sub(t) >= time.Minute {
+			delete(l.last, id)
+		}
+	}
+
+	if _, ok := l.last[userID]; ok {
+		return false
+	}
+
+	l.last[userID] = now
+
+	return true
 }
 
 type toggleTelegramBotRequest struct {

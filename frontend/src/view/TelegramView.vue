@@ -181,6 +181,7 @@ onMounted(() => {
           <textarea
             id="notes"
             v-model="notes"
+            maxlength="256"
             class="textarea w-full rounded-lg"
             placeholder="Telegram Bot Notes"
           ></textarea>
