@@ -31,7 +31,8 @@ type LDAPRealm struct {
 	MaintainerGroupDN string `json:"maintainer_group_dn"`
 	AdminGroupDN      string `json:"admin_group_dn"`
 
-	MailAttribute string `json:"mail_attribute"`
+	MailAttribute     string `json:"mail_attribute"`
+	UsernameAttribute string `json:"username_attribute"`
 }
 
 type UpdateLDAPRealm struct {
@@ -46,7 +47,8 @@ type UpdateLDAPRealm struct {
 	MaintainerGroupDN *string `json:"maintainer_group_dn"`
 	AdminGroupDN      *string `json:"admin_group_dn"`
 
-	MailAttribute *string `json:"mail_attribute"`
+	MailAttribute     *string `json:"mail_attribute"`
+	UsernameAttribute *string `json:"username_attribute"`
 }
 
 func listRealms(w http.ResponseWriter, _ *http.Request) {
@@ -157,13 +159,25 @@ func addRealm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		err = auth.VerifyLDAPAttribute(ldapRealm.MailAttribute)
+		err = auth.VerifyLDAPAttribute("mail", ldapRealm.MailAttribute)
 		if err != nil {
 			if errors.Is(err, auth.ErrInvalidConfig) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 			} else {
 				logger.Error("Failed to verify LDAP mail attribute", "error", err)
 				http.Error(w, "Failed to verify LDAP mail attribute", http.StatusInternalServerError)
+			}
+
+			return
+		}
+
+		err = auth.VerifyLDAPAttribute("username", ldapRealm.UsernameAttribute)
+		if err != nil {
+			if errors.Is(err, auth.ErrInvalidConfig) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+			} else {
+				logger.Error("Failed to verify LDAP username attribute", "error", err)
+				http.Error(w, "Failed to verify LDAP username attribute", http.StatusInternalServerError)
 			}
 
 			return
@@ -185,6 +199,7 @@ func addRealm(w http.ResponseWriter, r *http.Request) {
 			MaintainerGroupDN: ldapRealm.MaintainerGroupDN,
 			AdminGroupDN:      ldapRealm.AdminGroupDN,
 			MailAttribute:     ldapRealm.MailAttribute,
+			UsernameAttribute: ldapRealm.UsernameAttribute,
 		}
 		if err := db.AddLDAPRealm(dbRealm); err != nil {
 			logger.Error("Failed to add LDAP realm", "error", err)
@@ -267,6 +282,7 @@ func getRealm(w http.ResponseWriter, r *http.Request) {
 			MaintainerGroupDN: ldapRealm.MaintainerGroupDN,
 			AdminGroupDN:      ldapRealm.AdminGroupDN,
 			MailAttribute:     ldapRealm.MailAttribute,
+			UsernameAttribute: ldapRealm.UsernameAttribute,
 		}
 	default:
 		logger.Error("Unsupported realm type", "userID", userID, "realmID", realmID)
@@ -453,6 +469,10 @@ func updateRealm(w http.ResponseWriter, r *http.Request) {
 			ldapRealm.MailAttribute = *clientLdapRealm.MailAttribute
 		}
 
+		if clientLdapRealm.UsernameAttribute != nil {
+			ldapRealm.UsernameAttribute = *clientLdapRealm.UsernameAttribute
+		}
+
 		err = auth.VerifyLDAPURL(ldapRealm.URL)
 		if err != nil {
 			if errors.Is(err, auth.ErrInvalidConfig) {
@@ -477,13 +497,25 @@ func updateRealm(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 
-		err = auth.VerifyLDAPAttribute(ldapRealm.MailAttribute)
+		err = auth.VerifyLDAPAttribute("mail", ldapRealm.MailAttribute)
 		if err != nil {
 			if errors.Is(err, auth.ErrInvalidConfig) {
 				http.Error(w, err.Error(), http.StatusBadRequest)
 			} else {
 				logger.Error("Failed to verify LDAP mail attribute", "error", err)
 				http.Error(w, "Failed to verify LDAP mail attribute", http.StatusInternalServerError)
+			}
+
+			return
+		}
+
+		err = auth.VerifyLDAPAttribute("username", ldapRealm.UsernameAttribute)
+		if err != nil {
+			if errors.Is(err, auth.ErrInvalidConfig) {
+				http.Error(w, err.Error(), http.StatusBadRequest)
+			} else {
+				logger.Error("Failed to verify LDAP username attribute", "error", err)
+				http.Error(w, "Failed to verify LDAP username attribute", http.StatusInternalServerError)
 			}
 
 			return

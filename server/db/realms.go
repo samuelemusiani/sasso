@@ -34,7 +34,8 @@ type LDAPRealm struct {
 	MaintainerGroupDN string `gorm:"not null"`
 	AdminGroupDN      string `gorm:"not null"`
 
-	MailAttribute string `gorm:"not null;default:'mail'"`
+	MailAttribute     string `gorm:"not null;default:'mail'"`
+	UsernameAttribute string `gorm:"not null;default:'uid'"`
 }
 
 func initRealms() error {

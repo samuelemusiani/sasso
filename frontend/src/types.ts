@@ -42,6 +42,7 @@ export interface LDAPRealm extends Realm {
   maintainer_group_dn: string
   admin_group_dn: string
   mail_attribute: string
+  username_attribute: string
 }
 
 export interface Net {

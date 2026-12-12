@@ -21,6 +21,7 @@ const loginFilter = ref($props.realm ? $props.realm.login_filter : '')
 const maintainerGroupDN = ref($props.realm ? $props.realm.maintainer_group_dn : '')
 const adminGroupDN = ref($props.realm ? $props.realm.admin_group_dn : '')
 const mailAttribute = ref($props.realm ? $props.realm.mail_attribute : '')
+const usernameAttribute = ref($props.realm ? $props.realm.username_attribute : '')
 
 const editing = ref(!!$props.realm)
 
@@ -38,6 +39,7 @@ function formLDAPRealm(): LDAPRealm {
     maintainer_group_dn: maintainerGroupDN.value,
     admin_group_dn: adminGroupDN.value,
     mail_attribute: mailAttribute.value,
+    username_attribute: usernameAttribute.value,
   }
   return realmData
 }
@@ -120,6 +122,14 @@ function updateRealm() {
         v-model="mailAttribute"
         type="text"
         placeholder="mail"
+        class="input w-full rounded-lg"
+      />
+
+      <label class="label">Username attribute</label>
+      <input
+        v-model="usernameAttribute"
+        type="text"
+        placeholder="uid"
         class="input w-full rounded-lg"
       />
 

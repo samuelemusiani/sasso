@@ -26,7 +26,8 @@ type ldapAuthenticator struct {
 	MaintainerGroupDN string
 	AdminGroupDN      string
 
-	MailAttribute string
+	MailAttribute     string
+	UsernameAttribute string
 }
 
 func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err error) {
@@ -60,7 +61,7 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 	searchRequest := ldap.NewSearchRequest(
 		a.UserBaseDN,
 		ldap.ScopeWholeSubtree, ldap.NeverDerefAliases, 2, int(ldapTimeout/time.Second), false,
-		lgQueryFilter, []string{"dn", a.MailAttribute, "memberOf"},
+		lgQueryFilter, []string{"dn", a.MailAttribute, a.UsernameAttribute, "memberOf"},
 		nil,
 	)
 
@@ -79,6 +80,13 @@ func (a *ldapAuthenticator) Login(username, password string) (user *db.User, err
 		return nil, ErrUserNotFound
 	} else if len(sr.Entries) > 1 {
 		return nil, ErrTooManyUsers
+	}
+
+	// The directory matches the username with its own rules (case, other
+	// attributes in the filter): accept only the exact stored value, so that
+	// one entry has one account
+	if names := sr.Entries[0].GetEqualFoldAttributeValues(a.UsernameAttribute); len(names) != 1 || names[0] != username {
+		return nil, ErrUserNotFound
 	}
 
 	userDN := sr.Entries[0].DN
@@ -171,6 +179,7 @@ func (a *ldapAuthenticator) LoadConfigFromDB(realmID uint) error {
 	a.MaintainerGroupDN = ldapRealm.MaintainerGroupDN
 	a.AdminGroupDN = ldapRealm.AdminGroupDN
 	a.MailAttribute = ldapRealm.MailAttribute
+	a.UsernameAttribute = ldapRealm.UsernameAttribute
 
 	return nil
 }
@@ -199,9 +208,9 @@ func VerifyLDAPLoginFilter(login string) error {
 	return nil
 }
 
-func VerifyLDAPAttribute(mailAttr string) error {
-	if mailAttr == "" {
-		return errors.Join(ErrInvalidConfig, errors.New("mail attribute cannot be empty"))
+func VerifyLDAPAttribute(name, attr string) error {
+	if attr == "" {
+		return errors.Join(ErrInvalidConfig, fmt.Errorf("%s attribute cannot be empty", name))
 	}
 
 	return nil
