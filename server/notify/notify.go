@@ -24,6 +24,11 @@ var (
 
 	bucketLimiter24hInstance *bucketLimiter
 	bucketLimiter1mInstance  *bucketLimiter
+
+	// Per recipient daily budget, nil when rate limits are disabled. User ID 0
+	// (all users) has its own entry.
+	userLimiters     map[uint]*bucketLimiter
+	maxPerUserPerDay uint
 )
 
 const telegramAPIURL = "https://api.telegram.org/bot"
@@ -73,6 +78,8 @@ func Init(l *slog.Logger, c config.Notifications) error {
 		// - the 1m limiter to limit bursts of emails
 		bucketLimiter24hInstance = newBucketLimiter(float64(c.MaxPerDay)/(24*60*60), 1000) // 1000 notifications per day
 		bucketLimiter1mInstance = newBucketLimiter(float64(c.MaxPerMinute)/60, 10)         // 20 notifications per minute, burst 10
+		userLimiters = map[uint]*bucketLimiter{}
+		maxPerUserPerDay = c.MaxPerUserPerDay
 	}
 
 	return nil
@@ -135,16 +142,33 @@ func sendNotifications() {
 			Telegram: false,
 		}
 
-		if bucketLimiter1mInstance != nil && !bucketLimiter1mInstance.allow() {
-			logger.Warn("Rate limit exceeded for the 1m bucket, skipping notifications", "userID", n.UserID)
+		if userLimiters != nil {
+			ul, ok := userLimiters[n.UserID]
+			if !ok {
+				ul = newBucketLimiter(float64(maxPerUserPerDay)/(24*60*60), uint64(maxPerUserPerDay))
+				userLimiters[n.UserID] = ul
+			}
 
-			return
-		}
+			// The row stays pending until the recipient's budget refills
+			if !ul.available() {
+				continue
+			}
 
-		if bucketLimiter24hInstance != nil && !bucketLimiter24hInstance.allow() {
-			logger.Warn("Rate limit exceeded for the 24h bucket, skipping notifications", "userID", n.UserID)
+			if !bucketLimiter1mInstance.available() {
+				logger.Warn("Rate limit exceeded for the 1m bucket, skipping notifications", "userID", n.UserID)
 
-			return
+				return
+			}
+
+			if !bucketLimiter24hInstance.available() {
+				logger.Warn("Rate limit exceeded for the 24h bucket, skipping notifications", "userID", n.UserID)
+
+				return
+			}
+
+			ul.take()
+			bucketLimiter1mInstance.take()
+			bucketLimiter24hInstance.take()
 		}
 
 		if n.Email {
@@ -169,6 +193,10 @@ func sendNotifications() {
 }
 
 func (n *notification) save() error {
+	if !n.Mail && !n.Telegram {
+		return nil
+	}
+
 	return db.InsertNotification(n.UserID, n.Subject, n.Body, n.Mail, n.Telegram)
 }
 
@@ -824,6 +852,10 @@ func checkConfig(c config.Notifications) error {
 
 		if c.MaxPerMinute <= 0 {
 			return errors.New("notifications max per minute must be greater than 0 when rate limits are enabled")
+		}
+
+		if c.MaxPerUserPerDay <= 0 {
+			return errors.New("notifications max per user per day must be greater than 0 when rate limits are enabled")
 		}
 	}
 

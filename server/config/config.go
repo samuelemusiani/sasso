@@ -85,6 +85,8 @@ type Notifications struct {
 	RateLimits   bool `toml:"rate_limits"`
 	MaxPerDay    uint `toml:"max_per_day"`
 	MaxPerMinute uint `toml:"max_per_minute"`
+	// Daily budget of each recipient, within the global limits above
+	MaxPerUserPerDay uint `toml:"max_per_user_per_day"`
 
 	Email Email `toml:"email"`
 }

@@ -27,9 +27,9 @@ func newBucketLimiter(rate float64, capacity uint64) *bucketLimiter {
 	}
 }
 
-// As this function is only used inside Notify, which is already single-threaded
-// we don't need to add mutex here.
-func (b *bucketLimiter) allow() bool {
+// As these functions are only used inside Notify, which is already
+// single-threaded, we don't need to add mutex here.
+func (b *bucketLimiter) available() bool {
 	now := time.Now()
 	elapsed := now.Sub(b.lastUpdate).Seconds()
 
@@ -44,11 +44,10 @@ func (b *bucketLimiter) allow() bool {
 		b.lastUpdate = now
 	}
 
-	if b.tokens > 0 {
-		b.tokens--
+	return b.tokens > 0
+}
 
-		return true
-	}
-
-	return false
+// take must only be called after available returned true.
+func (b *bucketLimiter) take() {
+	b.tokens--
 }
