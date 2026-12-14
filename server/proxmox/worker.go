@@ -462,6 +462,29 @@ func setDBVMStatus(id uint64, s VMStatus) {
 	}
 }
 
+// notifyVMOwner sends a notification about v to the user that owns it, or to
+// every member of the group that owns it.
+func notifyVMOwner(v *db.VM, toUser, toGroup func(ownerID uint, vmName string) error) error {
+	if v.OwnerType == "Group" {
+		return toGroup(v.OwnerID, v.Name)
+	}
+
+	return toUser(v.OwnerID, v.Name)
+}
+
+func notifyVMStatusUpdate(v *db.VM, status string) {
+	err := notifyVMOwner(v,
+		func(id uint, name string) error {
+			return notify.SendVMStatusUpdateNotification(id, name, status)
+		},
+		func(id uint, name string) error {
+			return notify.SendVMStatusUpdateNotificationToGroup(id, name, status)
+		})
+	if err != nil {
+		logger.Error("failed to send VM status update notification", "vmid", v.ID, "new_status", status, "err", err)
+	}
+}
+
 // createVMs creates VMs from proxmox that are in the 'pre-creating' status.
 func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
@@ -1257,7 +1280,7 @@ func updateVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	updateVMsConfiguring()
 }
 
-func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) { //nolint:maintidx
+func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResource) {
 	allVMStatus := []string{string(VMStatusRunning), string(VMStatusStopped), string(VMStatusPaused)}
 
 	activeVMs, err := db.GetAllActiveVMsWithUnknown()
@@ -1322,15 +1345,7 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 				continue
 			}
 
-			if vm.OwnerType == "Group" {
-				err = notify.SendVMStatusUpdateNotificationToGroup(vm.OwnerID, vm.Name, r.Status)
-			} else {
-				err = notify.SendVMStatusUpdateNotification(vm.OwnerID, vm.Name, r.Status)
-			}
-
-			if err != nil {
-				logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", r.Status, "err", err)
-			}
+			notifyVMStatusUpdate(vm, r.Status)
 
 			delete(vmStatusTimeMap, r.VMID)
 		case !statusInSlices:
@@ -1361,15 +1376,7 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 					continue
 				}
 
-				if vm.OwnerType == "Group" {
-					err = notify.SendVMStatusUpdateNotificationToGroup(vm.OwnerID, vm.Name, string(VMStatusUnknown))
-				} else {
-					err = notify.SendVMStatusUpdateNotification(vm.OwnerID, vm.Name, string(VMStatusUnknown))
-				}
-
-				if err != nil {
-					logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
-				}
+				notifyVMStatusUpdate(vm, string(VMStatusUnknown))
 			} else if !exists || vmStatusTimeMapEntry.Value != r.Status {
 				t := time.Now()
 				// if exists {
@@ -1403,15 +1410,7 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 				continue
 			}
 
-			if vm.OwnerType == "Group" {
-				err = notify.SendVMStatusUpdateNotificationToGroup(vm.OwnerID, vm.Name, status)
-			} else {
-				err = notify.SendVMStatusUpdateNotification(vm.OwnerID, vm.Name, status)
-			}
-
-			if err != nil {
-				logger.Error("failed to send VM status update notification", "vmid", r.VMID, "new_status", status, "err", err)
-			}
+			notifyVMStatusUpdate(vm, status)
 		}
 	}
 
@@ -2743,23 +2742,13 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				continue
 			}
 
-			if v.OwnerType == "Group" {
-				err = notify.SendVMEliminatedNotificationToGroup(v.OwnerID, v.Name)
-			} else {
-				err = notify.SendVMEliminatedNotification(v.OwnerID, v.Name)
-			}
-
+			err = notifyVMOwner(&v, notify.SendVMEliminatedNotification, notify.SendVMEliminatedNotificationToGroup)
 			if err != nil {
 				logger.Error("failed to send VM eliminated notification", "vmid", v.ID, "error", err)
 			}
 		case v.LifeTime.Before(time.Now()) && !slices.ContainsFunc(notifications, fn(0)):
 			if v.Status == string(VMStatusStopped) {
-				if v.OwnerType == "Group" {
-					err = notify.SendLifetimeOfVMExpiredToGroup(v.OwnerID, v.Name)
-				} else {
-					err = notify.SendLifetimeOfVMExpired(v.OwnerID, v.Name)
-				}
-
+				err = notifyVMOwner(&v, notify.SendLifetimeOfVMExpired, notify.SendLifetimeOfVMExpiredToGroup)
 				if err != nil {
 					logger.Error("failed to send VM stopped notification", "vmid", v.ID, "error", err)
 				}
@@ -2796,12 +2785,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				}
 			}
 
-			if v.OwnerType == "Group" {
-				err = notify.SendVMStoppedNotificationToGroup(v.OwnerID, v.Name)
-			} else {
-				err = notify.SendVMStoppedNotification(v.OwnerID, v.Name)
-			}
-
+			err = notifyVMOwner(&v, notify.SendVMStoppedNotification, notify.SendVMStoppedNotificationToGroup)
 			if err != nil {
 				logger.Error("failed to send VM stopped notification", "vmid", v.ID, "error", err)
 			}
@@ -2819,12 +2803,13 @@ func enforceVMLifetimes(parentCtx context.Context) {
 
 				if v.LifeTime.Before(time.Now().AddDate(0, 0, int(i))) && v.LifeTime.After(v.CreatedAt.AddDate(0, 0, int(i))) {
 					// Send notification for i day before expiration
-					if v.OwnerType == "Group" {
-						err = notify.SendVMExpirationNotificationToGroup(v.OwnerID, v.Name, int(i))
-					} else {
-						err = notify.SendVMExpirationNotification(v.OwnerID, v.Name, int(i))
-					}
-
+					err = notifyVMOwner(&v,
+						func(id uint, name string) error {
+							return notify.SendVMExpirationNotification(id, name, int(i))
+						},
+						func(id uint, name string) error {
+							return notify.SendVMExpirationNotificationToGroup(id, name, int(i))
+						})
 					if err != nil {
 						logger.Error("failed to send VM expiration notification", "vmid", v.ID, "days_before", i, "error", err)
 
