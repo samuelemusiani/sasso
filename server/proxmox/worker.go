@@ -460,6 +460,21 @@ func notifyVMStatusUpdate(v *db.VM, status string) {
 	}
 }
 
+// resolveVM gets VM id from the Proxmox node that vmNodes maps it to.
+func resolveVM(parentCtx context.Context, vmNodes map[uint64]string, id uint64) (*gprox.VirtualMachine, error) {
+	nodeName, ok := vmNodes[id]
+	if !ok {
+		return nil, fmt.Errorf("VM %d not found on cluster resources", id)
+	}
+
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return nil, err
+	}
+
+	return getProxmoxVM(parentCtx, node, int(id))
+}
+
 // createVMs creates VMs from proxmox that are in the 'pre-creating' status.
 func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
@@ -641,13 +656,10 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 			continue
 		}
 
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmsLocation, v.ID)
 		if err != nil {
-			continue
-		}
+			logger.Error("Can't delete VM", "vmid", v.ID, "err", err)
 
-		vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
-		if err != nil {
 			continue
 		}
 
@@ -1002,20 +1014,10 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			return
 		}
 
-		nodeName, ok := vmNodes[v.ID]
-		if !ok {
-			logger.Error("Can't configure VM. Not found on cluster resources", "vmid", v.ID)
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmNodes, v.ID)
 		if err != nil {
-			continue
-		}
+			logger.Error("Can't configure VM", "vmid", v.ID, "err", err)
 
-		vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
-		if err != nil {
 			continue
 		}
 
@@ -1482,23 +1484,9 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		nodeName, ok := vmNodes[uint64(iface.VMID)]
-		if !ok {
-			logger.Error("Can't configure interface. VM not found on cluster resources", "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmNodes, uint64(iface.VMID))
 		if err != nil {
-			logger.Error("Can't get node. Can't configure interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		vm, err := getProxmoxVM(parentCtx, node, int(iface.VMID))
-		if err != nil {
-			logger.Error("Can't get VM. Can't configure VM", "err", err, "vmid", iface.VMID)
+			logger.Error("Can't create interface", "vmid", iface.VMID, "interface_id", iface.ID, "err", err)
 
 			continue
 		}
@@ -1628,11 +1616,11 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Error("failed to regenerate cloud-init image on Proxmox VM", "error", err)
 		}
 
-		ok, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreCreating), map[string]any{
+		updated, err := db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreCreating), map[string]any{
 			"local_id": firstEmptyIndex,
 			"status":   string(InterfaceStatusReady),
 		})
-		if err != nil || !ok {
+		if err != nil || !updated {
 			logger.Error("failed to set interface to ready, it changed meanwhile or the update failed", "interface_id", iface.ID, "err", err)
 			removeCard()
 
@@ -1673,23 +1661,9 @@ func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			return
 		}
 
-		nodeName, ok := vmNodes[uint64(iface.VMID)]
-		if !ok {
-			logger.Error("Can't delete interface. VM not found on cluster resources", "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmNodes, uint64(iface.VMID))
 		if err != nil {
-			logger.Error("Can't get node. Can't delete interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		vm, err := getProxmoxVM(parentCtx, node, int(iface.VMID))
-		if err != nil {
-			logger.Error("Can't get VM. Can't delete interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
+			logger.Error("Can't delete interface", "vmid", iface.VMID, "interface_id", iface.ID, "err", err)
 
 			continue
 		}
@@ -1768,23 +1742,9 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		nodeName, ok := vmNodes[uint64(iface.VMID)]
-		if !ok {
-			logger.Error("Can't configure interface. VM not found on cluster resources", "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmNodes, uint64(iface.VMID))
 		if err != nil {
-			logger.Error("Can't get node. Can't configure interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
-
-			continue
-		}
-
-		vm, err := getProxmoxVM(parentCtx, node, int(iface.VMID))
-		if err != nil {
-			logger.Error("Can't get VM. Can't configure VM", "err", err, "vmid", iface.VMID)
+			logger.Error("Can't configure interface", "vmid", iface.VMID, "interface_id", iface.ID, "err", err)
 
 			continue
 		}
@@ -2522,20 +2482,10 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 	}
 
 	for _, v := range vms {
-		nodeName, ok := vmNodes[v.ID]
-		if !ok {
-			logger.Error("Can't configure VM. Not found on cluster resources", "vmid", v.ID)
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
+		vm, err := resolveVM(parentCtx, vmNodes, v.ID)
 		if err != nil {
-			continue
-		}
+			logger.Error("Can't configure SSH keys of VM", "vmid", v.ID, "err", err)
 
-		vm, err := getProxmoxVM(parentCtx, node, int(v.ID))
-		if err != nil {
 			continue
 		}
 
