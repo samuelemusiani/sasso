@@ -24,8 +24,14 @@ var (
 	vmStatusTimeMap        = make(map[uint64]stringTime)
 	vmLastTimePrelaunchMap = make(map[uint64]time.Time)
 
+	// Failed clone tasks per VM. After maxCloneAttempts the VM is set to
+	// unknown instead of being cloned again.
+	vmCloneFailures = make(map[uint64]int)
+
 	lastConfigureSSHKeysTime time.Time
 )
+
+const maxCloneAttempts = 3
 
 func vmMarker(v *db.VM) string {
 	return fmt.Sprintf("sasso-%d-%d", v.ID, v.CreatedAt.UnixMicro())
@@ -203,7 +209,16 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 
 		err = waitForProxmoxTaskCompletion(parentCtx, task)
 		if errors.Is(err, ErrTaskFailed) {
-			logger.Error("failed to clone VM", "vmid", v.ID, "err", err)
+			vmCloneFailures[v.ID]++
+			if vmCloneFailures[v.ID] < maxCloneAttempts {
+				logger.Warn("failed to clone VM, retrying in the next cycle", "vmid", v.ID, "attempt", vmCloneFailures[v.ID], "err", err)
+				setDBVMStatus(v.ID, VMStatusPreCreating)
+
+				continue
+			}
+
+			logger.Error("failed to clone VM, setting status to unknown", "vmid", v.ID, "attempts", vmCloneFailures[v.ID], "err", err)
+			delete(vmCloneFailures, v.ID)
 			setDBVMStatus(v.ID, VMStatusUnknown)
 
 			continue
@@ -215,6 +230,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
+		delete(vmCloneFailures, v.ID)
 		setDBVMStatus(v.ID, VMStatusPreConfiguring)
 	}
 }
