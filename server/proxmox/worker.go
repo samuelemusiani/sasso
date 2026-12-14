@@ -1903,13 +1903,6 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		ok, err := db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreConfiguring), map[string]any{"status": string(InterfaceStatusConfiguring)})
-		if err != nil || !ok {
-			logger.Error("failed to update interface status to configuring", "interface", iface, "err", err)
-
-			continue
-		}
-
 		if !slices.Contains(goodVMStatesForInterfacesManipulation, VMStatus(dbVM.Status)) {
 			logger.Warn("Can't configure interface. VM not in a good state for interface manipulation", "vmid", iface.VMID, "interface_id", iface.ID, "vm_status", dbVM.Status)
 
@@ -1944,13 +1937,23 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		mnets := vm.VirtualMachineConfig.Nets
-		// We just check that a network exists for the local_id of the interface
 		s := fmt.Sprintf("net%d", iface.LocalID)
 
-		pnet, ok := mnets[s]
+		pnet, ok := vm.VirtualMachineConfig.Nets[s]
 		if !ok {
-			logger.Error("Can't configure interface. Network not found on Proxmox VM", "interface_id", iface.ID, "vmid", iface.VMID, "local_id", iface.LocalID)
+			logger.Error("Can't configure interface. Network not found on Proxmox VM, setting status to unknown", "interface_id", iface.ID, "vmid", iface.VMID, "local_id", iface.LocalID)
+
+			_, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreConfiguring), map[string]any{"status": string(InterfaceStatusUnknown)})
+			if err != nil {
+				logger.Error("failed to update interface status to unknown", "interface_id", iface.ID, "err", err)
+			}
+
+			continue
+		}
+
+		ok, err = db.UpdateInterfaceIfStatus(iface.ID, string(InterfaceStatusPreConfiguring), map[string]any{"status": string(InterfaceStatusConfiguring)})
+		if err != nil || !ok {
+			logger.Error("failed to update interface status to configuring", "interface", iface, "err", err)
 
 			continue
 		}
@@ -1961,71 +1964,23 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			pnet = substituteVlanTag(pnet, iface.VlanTag)
 		}
 
-		o := gprox.VirtualMachineOption{
-			Name:  s,
-			Value: pnet,
+		isSuccessful, err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: s, Value: pnet})
+		if err != nil || !isSuccessful {
+			logger.Error("failed to update network interface on Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
+			requeueInterfaceConfiguration(iface.ID)
+
+			continue
+		}
+
+		isSuccessful, err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: fmt.Sprintf("ipconfig%d", iface.LocalID), Value: ipConfigValue(&iface)})
+		if err != nil || !isSuccessful {
+			logger.Error("failed to configure ip of network interface on Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
+			requeueInterfaceConfiguration(iface.ID)
+
+			continue
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := vm.Config(ctx, o)
-
-		cancel()
-
-		if err != nil {
-			logger.Error("failed to add network interface to Proxmox VM", "error", err)
-
-			continue
-		}
-
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil {
-			logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-			continue
-		}
-
-		if !isSuccessful {
-			logger.Error("failed to add network interface to Proxmox VM")
-
-			continue
-		}
-
-		o2 := gprox.VirtualMachineOption{
-			Name:  fmt.Sprintf("ipconfig%d", iface.LocalID),
-			Value: "ip=" + iface.IPAdd,
-		}
-
-		if iface.Gateway != "" {
-			o2.Value = fmt.Sprintf("%s,gw=%s", o2.Value, iface.Gateway)
-		}
-
-		logger.Debug("Configuring network interface on Proxmox VM", "option", o2)
-
-		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
-		t, err = vm.Config(ctx, o2)
-
-		cancel()
-
-		if err != nil {
-			logger.Error("failed to configure network interface on Proxmox VM", "error", err)
-
-			continue
-		}
-
-		isSuccessful, err = waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil {
-			logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-			continue
-		}
-
-		if !isSuccessful {
-			logger.Error("failed to configure network interface on Proxmox VM")
-
-			continue
-		}
-
-		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
 		err = vm.RegenerateCloudInitImage(ctx)
 
 		cancel()
@@ -2040,6 +1995,13 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 
 			continue
 		}
+	}
+}
+
+func requeueInterfaceConfiguration(id uint) {
+	_, err := db.UpdateInterfaceIfStatus(id, string(InterfaceStatusConfiguring), map[string]any{"status": string(InterfaceStatusPreConfiguring)})
+	if err != nil {
+		logger.Error("failed to update interface status to pre-configuring", "interface_id", id, "err", err)
 	}
 }
 
