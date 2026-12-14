@@ -1472,42 +1472,9 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		mnets := vm.VirtualMachineConfig.Nets
-		// mnets := map[net0:virtio=BC:24:11:D2:FA:F0,bridge=vmbr0,firewall=1 net1:virtio=BC:24:11:B6:1C:2A,bridge=sassoint,firewall=1]
-
-		// To avoid increasing the netX index indefinitely, we find the first
-		// empty index
-		snet := make([]int, len(mnets))
-		i := 0
-
-		for k := range mnets {
-			tmp := strings.TrimPrefix(k, "net")
-
-			tmpN, err := strconv.Atoi(tmp)
-			if err != nil {
-				continue
-			}
-
-			snet[i] = tmpN
-			i++
-		}
-
-		slices.Sort(snet)
-		logger.Debug("Current network interfaces on Proxmox VM", "mnets", mnets, "snet", snet)
-
-		firstEmptyIndex := -1
-
-		for i := range snet {
-			if snet[i] != i {
-				firstEmptyIndex = i
-
-				break
-			}
-		}
-
-		if firstEmptyIndex == -1 {
-			firstEmptyIndex = len(snet)
-		}
+		// The first free index keeps the netX index from growing indefinitely
+		firstEmptyIndex := firstFreeNetIndex(vm.VirtualMachineConfig.Nets)
+		logger.Debug("Current network interfaces on Proxmox VM", "nets", vm.VirtualMachineConfig.Nets, "free_index", firstEmptyIndex)
 
 		vnet, err := db.GetNetByID(iface.VNetID)
 		if err != nil {
@@ -1516,28 +1483,9 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		v := "virtio,bridge=" + vnet.Name
-
-		if cClone.EnableFirewall {
-			v += ",firewall=1"
-		}
-
-		if cClone.MTU.Set {
-			value := cClone.MTU.MTU
-			if cClone.MTU.SameAsBridge {
-				value = 1
-			}
-
-			v = fmt.Sprintf("%s,mtu=%d", v, value)
-		}
-
-		if iface.VlanTag != 0 {
-			v = fmt.Sprintf("%s,tag=%d", v, iface.VlanTag)
-		}
-
 		o := gprox.VirtualMachineOption{
 			Name:  "net" + strconv.Itoa(firstEmptyIndex),
-			Value: v,
+			Value: netOptionValue(vnet, &iface),
 		}
 
 		isSuccessful, err := configureVM(parentCtx, vm, o)
@@ -1608,6 +1556,37 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 	}
+}
+
+func firstFreeNetIndex(nets map[string]string) int {
+	for i := 0; ; i++ {
+		if _, ok := nets["net"+strconv.Itoa(i)]; !ok {
+			return i
+		}
+	}
+}
+
+func netOptionValue(vnet *db.Net, iface *db.Interface) string {
+	v := "virtio,bridge=" + vnet.Name
+
+	if cClone.EnableFirewall {
+		v += ",firewall=1"
+	}
+
+	if cClone.MTU.Set {
+		value := cClone.MTU.MTU
+		if cClone.MTU.SameAsBridge {
+			value = 1
+		}
+
+		v = fmt.Sprintf("%s,mtu=%d", v, value)
+	}
+
+	if iface.VlanTag != 0 {
+		v = fmt.Sprintf("%s,tag=%d", v, iface.VlanTag)
+	}
+
+	return v
 }
 
 // deleteInterfaces removes the cards of interfaces in 'pre-deleting' status.
