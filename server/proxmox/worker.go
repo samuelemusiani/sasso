@@ -213,6 +213,35 @@ func setDBVNetStatus(v *db.Net, s VMStatus) {
 	}
 }
 
+func setDBVNetsStatus(vnets []db.Net, s VMStatus) {
+	for i := range vnets {
+		setDBVNetStatus(&vnets[i], s)
+	}
+}
+
+// applySDN applies the pending SDN changes in Proxmox and reports whether they
+// were applied. If the apply task fails, the VNets in changed are set to
+// unknown.
+func applySDN(parentCtx context.Context, cluster *gprox.Cluster, changed []db.Net) bool {
+	isSuccessful, err := runTask(parentCtx, cluster.SDNApply)
+	if err != nil {
+		logger.Error("failed to apply SDN changes in Proxmox", "error", err)
+
+		return false
+	}
+
+	if !isSuccessful {
+		logger.Error("failed to apply SDN changes in Proxmox")
+		setDBVNetsStatus(changed, VNetStatusUnknown)
+
+		return false
+	}
+
+	logger.Debug("SDN changes applied successfully")
+
+	return true
+}
+
 func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
 		return
@@ -261,38 +290,8 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	task, err := cluster.SDNApply(ctx)
-
-	cancel()
-
-	if err != nil {
-		logger.Error("failed to apply SDN changes in Proxmox", "error", err)
-
-		return
-	}
-
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
-	if err != nil {
-		logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-		return
-	}
-
-	if !isSuccessful {
-		logger.Error("failed to apply SDN changes in Proxmox")
-
-		for _, v := range created {
-			setDBVNetStatus(&v, VNetStatusUnknown)
-		}
-
-		return
-	}
-
-	logger.Debug("SDN changes applied successfully")
-
-	for _, v := range created {
-		setDBVNetStatus(&v, VNetStatusReady)
+	if applySDN(parentCtx, cluster, created) {
+		setDBVNetsStatus(created, VNetStatusReady)
 	}
 }
 
@@ -401,38 +400,14 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	task, err := cluster.SDNApply(ctx)
-
-	cancel()
-
-	if err != nil {
-		logger.Error("failed to apply SDN changes in Proxmox", "error", err)
-
+	if !applySDN(parentCtx, cluster, deleted) {
 		return
 	}
 
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
-	if err != nil {
-		logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-		return
-	}
-
-	if isSuccessful {
-		logger.Debug("SDN changes applied successfully")
-
-		for _, v := range deleted {
-			err = db.DeleteNetByID(v.ID)
-			if err != nil {
-				logger.Error("failed to delete VNet from DB", "vnet", v.Name, "err", err)
-			}
-		}
-	} else {
-		logger.Error("failed to apply SDN changes in Proxmox")
-
-		for _, v := range deleted {
-			setDBVNetStatus(&v, VNetStatusUnknown)
+	for _, v := range deleted {
+		err = db.DeleteNetByID(v.ID)
+		if err != nil {
+			logger.Error("failed to delete VNet from DB", "vnet", v.Name, "err", err)
 		}
 	}
 }
@@ -845,36 +820,8 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	task, err := cluster.SDNApply(ctx)
-
-	cancel()
-
-	if err != nil {
-		logger.Error("failed to apply SDN changes in Proxmox", "error", err)
-
-		return
-	}
-
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
-	if err != nil {
-		logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-		return
-	}
-
-	if isSuccessful {
-		logger.Debug("SDN changes applied successfully")
-
-		for _, v := range updated {
-			setDBVNetStatus(&v, VNetStatusReady)
-		}
-	} else {
-		logger.Error("failed to apply SDN changes in Proxmox")
-
-		for _, v := range updated {
-			setDBVNetStatus(&v, VNetStatusUnknown)
-		}
+	if applySDN(parentCtx, cluster, updated) {
+		setDBVNetsStatus(updated, VNetStatusReady)
 	}
 }
 
