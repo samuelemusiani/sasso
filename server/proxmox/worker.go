@@ -824,6 +824,8 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		return
 	}
 
+	updated := make([]db.Net, 0, len(vnets))
+
 	for _, v := range vnets {
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 		vnet, err := cluster.SDNVNet(ctx, v.Name)
@@ -852,6 +854,12 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 			continue
 		}
+
+		updated = append(updated, v)
+	}
+
+	if len(updated) == 0 {
+		return
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -875,7 +883,7 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	if isSuccessful {
 		logger.Debug("SDN changes applied successfully")
 
-		for _, v := range vnets {
+		for _, v := range updated {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
@@ -884,7 +892,7 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	} else {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
-		for _, v := range vnets {
+		for _, v := range updated {
 			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
 			if err != nil {
 				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
