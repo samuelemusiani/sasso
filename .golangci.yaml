@@ -19,7 +19,7 @@ linters:
     - decorder
     - depguard
     # - dogsled - Checks assignments with too many blank identifiers
-    # - dupl - Detects duplicate fragments of code.
+    - dupl
     - dupword
     - durationcheck
     - embeddedstructfieldcheck
