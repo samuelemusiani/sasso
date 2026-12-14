@@ -212,7 +212,10 @@ func withCancelGrace(parent context.Context, grace time.Duration, logEvery time.
 	return ctx, cancel
 }
 
-func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) (bool, error) {
+// waitForProxmoxTaskCompletion waits for t to finish. If the task fails, the
+// returned error wraps ErrTaskFailed. Any other error means the wait itself
+// failed and the outcome of the task is unknown.
+func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) error {
 	parentCtx = context.WithValue(parentCtx, proxmoxTaskIDKey, string(t.UPID))
 	parentCtx = context.WithValue(parentCtx, proxmoxTaskTypeKey, t.Type)
 
@@ -225,7 +228,7 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) (b
 	cancel()
 
 	if err != nil {
-		return false, fmt.Errorf("error while waiting for Proxmox task completion: %w", err)
+		return fmt.Errorf("error while waiting for Proxmox task completion: %w", err)
 	}
 
 	if !completed {
@@ -233,16 +236,16 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) (b
 	}
 
 	if isSuccessful {
-		return true, nil
+		return nil
 	}
 
 	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
 		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
 
-		return true, nil
+		return nil
 	}
 
-	return false, fmt.Errorf("task failed: %s", t.ExitStatus)
+	return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
 }
 
 func getProxmoxCluster(parentCtx context.Context, client *proxmox.Client) (*proxmox.Cluster, error) {
@@ -312,20 +315,20 @@ func getProxmoxResources(parentCtx context.Context, cluster *proxmox.Cluster, fi
 
 // runTask starts a Proxmox task with start, which gets a 10 seconds timeout,
 // and waits for its completion.
-func runTask(parentCtx context.Context, start func(ctx context.Context) (*proxmox.Task, error)) (bool, error) {
+func runTask(parentCtx context.Context, start func(ctx context.Context) (*proxmox.Task, error)) error {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	task, err := start(ctx)
 
 	cancel()
 
 	if err != nil {
-		return false, err
+		return err
 	}
 
 	return waitForProxmoxTaskCompletion(parentCtx, task)
 }
 
-func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config proxmox.VirtualMachineOption) (bool, error) {
+func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config proxmox.VirtualMachineOption) error {
 	return runTask(parentCtx, func(ctx context.Context) (*proxmox.Task, error) {
 		task, err := vm.Config(ctx, config)
 		if err != nil {

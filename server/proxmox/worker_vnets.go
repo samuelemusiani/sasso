@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"time"
 
@@ -26,16 +27,13 @@ func setDBVNetsStatus(vnets []db.Net, s VMStatus) {
 // were applied. If the apply task fails, the VNets in changed are set to
 // unknown.
 func applySDN(parentCtx context.Context, cluster *gprox.Cluster, changed []db.Net) bool {
-	isSuccessful, err := runTask(parentCtx, cluster.SDNApply)
+	err := runTask(parentCtx, cluster.SDNApply)
 	if err != nil {
 		logger.Error("failed to apply SDN changes in Proxmox", "error", err)
 
-		return false
-	}
-
-	if !isSuccessful {
-		logger.Error("failed to apply SDN changes in Proxmox")
-		setDBVNetsStatus(changed, VNetStatusUnknown)
+		if errors.Is(err, ErrTaskFailed) {
+			setDBVNetsStatus(changed, VNetStatusUnknown)
+		}
 
 		return false
 	}

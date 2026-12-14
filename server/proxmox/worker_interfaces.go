@@ -62,15 +62,9 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			Value: netOptionValue(vnet, &iface),
 		}
 
-		isSuccessful, err := configureVM(parentCtx, vm, o)
+		err = configureVM(parentCtx, vm, o)
 		if err != nil {
 			logger.Error("failed to add network interface to Proxmox VM", "error", err)
-
-			continue
-		}
-
-		if !isSuccessful {
-			logger.Error("failed to add network interface to Proxmox VM")
 
 			continue
 		}
@@ -78,8 +72,8 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 		removeCard := func() {
 			toDelete := fmt.Sprintf("net%d,ipconfig%d", firstEmptyIndex, firstEmptyIndex)
 
-			isSuccessful, err := configureVM(context.WithoutCancel(parentCtx), vm, gprox.VirtualMachineOption{Name: "delete", Value: toDelete})
-			if err != nil || !isSuccessful {
+			err := configureVM(context.WithoutCancel(parentCtx), vm, gprox.VirtualMachineOption{Name: "delete", Value: toDelete})
+			if err != nil {
 				logger.Error("failed to remove network interface from Proxmox VM after failed creation", "vmid", iface.VMID, "interface_id", iface.ID, "options", toDelete, "error", err)
 
 				return
@@ -95,16 +89,9 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 
 		logger.Debug("Configuring network interface on Proxmox VM", "option", o2)
 
-		isSuccessful, err = configureVM(parentCtx, vm, o2)
+		err = configureVM(parentCtx, vm, o2)
 		if err != nil {
 			logger.Error("failed to configure network interface on Proxmox VM", "error", err)
-			removeCard()
-
-			continue
-		}
-
-		if !isSuccessful {
-			logger.Error("failed to configure network interface on Proxmox VM")
 			removeCard()
 
 			continue
@@ -222,8 +209,8 @@ func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 				logger.Error("failed to update interface status to deleting", "interface", iface, "err", err)
 			}
 
-			isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-			if err != nil || !isSuccessful {
+			err = waitForProxmoxTaskCompletion(parentCtx, t)
+			if err != nil {
 				logger.Error("failed to remove network interface from Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
 
 				continue
@@ -310,16 +297,16 @@ func configureInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 			pnet = substituteVlanTag(pnet, iface.VlanTag)
 		}
 
-		isSuccessful, err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: s, Value: pnet})
-		if err != nil || !isSuccessful {
+		err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: s, Value: pnet})
+		if err != nil {
 			logger.Error("failed to update network interface on Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
 			requeueInterfaceConfiguration(iface.ID)
 
 			continue
 		}
 
-		isSuccessful, err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: fmt.Sprintf("ipconfig%d", iface.LocalID), Value: ipConfigValue(&iface)})
-		if err != nil || !isSuccessful {
+		err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: fmt.Sprintf("ipconfig%d", iface.LocalID), Value: ipConfigValue(&iface)})
+		if err != nil {
 			logger.Error("failed to configure ip of network interface on Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
 			requeueInterfaceConfiguration(iface.ID)
 

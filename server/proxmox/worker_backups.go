@@ -125,13 +125,9 @@ func applyBackupDelete(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		return fmt.Errorf("%w: failed to delete content: %w", errRetry, err)
 	}
 
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+	err = waitForProxmoxTaskCompletion(parentCtx, t)
 	if err != nil {
-		return fmt.Errorf("failed to wait for Proxmox task completion: %w", err)
-	}
-
-	if !isSuccessful {
-		return errors.New("delete task failed")
+		return fmt.Errorf("failed to delete backup: %w", err)
 	}
 
 	return nil
@@ -164,15 +160,11 @@ func applyBackupRestore(parentCtx context.Context, r *db.BackupRequest, node *gp
 		return fmt.Errorf("%w: failed to create new vm: %w", errRetry, err)
 	}
 
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-	if err != nil && parentCtx.Err() != nil {
+	err = waitForProxmoxTaskCompletion(parentCtx, t)
+	if err != nil && !errors.Is(err, ErrTaskFailed) && parentCtx.Err() != nil {
 		// The server is shutting down. The request stays pending, so the
 		// restore is performed again at the next start.
 		return fmt.Errorf("%w: restore interrupted by shutdown: %w", errLeavePending, err)
-	}
-
-	if err == nil && !isSuccessful {
-		err = errors.New("restore task failed")
 	}
 
 	if err != nil {
@@ -373,13 +365,9 @@ func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, 
 		slices.Sort(toDelete)
 		logger.Warn("Removing network cards not declared by Sasso after restore", "vmid", vmID, "options", toDelete)
 
-		isSuccessful, err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "delete", Value: strings.Join(toDelete, ",")})
+		err := configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "delete", Value: strings.Join(toDelete, ",")})
 		if err != nil {
 			return fmt.Errorf("failed to remove network cards of VM %d: %w", vmID, err)
-		}
-
-		if !isSuccessful {
-			return fmt.Errorf("failed to remove network cards of VM %d", vmID)
 		}
 	}
 
@@ -465,13 +453,9 @@ func applyBackupCreate(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		return fmt.Errorf("%w: failed to create vzdump: %w", errRetry, err)
 	}
 
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+	err = waitForProxmoxTaskCompletion(parentCtx, t)
 	if err != nil {
-		return fmt.Errorf("failed to wait for Proxmox task completion: %w", err)
-	}
-
-	if !isSuccessful {
-		return errors.New("vzdump task failed")
+		return fmt.Errorf("failed to create backup: %w", err)
 	}
 
 	return nil

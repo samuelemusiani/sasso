@@ -2,6 +2,7 @@ package proxmox
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/url"
 	"slices"
@@ -200,20 +201,21 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 
 		setDBVMStatus(v.ID, VMStatusCreating)
 
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
+		err = waitForProxmoxTaskCompletion(parentCtx, task)
+		if errors.Is(err, ErrTaskFailed) {
+			logger.Error("failed to clone VM", "vmid", v.ID, "err", err)
+			setDBVMStatus(v.ID, VMStatusUnknown)
+
+			continue
+		}
+
 		if err != nil {
 			logger.Error("failed to wait for Proxmox task completion", "err", err, "vmid", v.ID)
 
 			continue
 		}
 
-		if isSuccessful {
-			setDBVMStatus(v.ID, VMStatusPreConfiguring)
-		} else {
-			// We could set the status as pre-creating to trigger a recreation, but
-			// for now we just set it to unknown
-			setDBVMStatus(v.ID, VMStatusUnknown)
-		}
+		setDBVMStatus(v.ID, VMStatusPreConfiguring)
 	}
 }
 
@@ -289,15 +291,9 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		if vm.Status == "running" {
-			isSuccessful, err := runTask(parentCtx, vm.Stop)
+			err = runTask(parentCtx, vm.Stop)
 			if err != nil {
 				logger.Error("Can't stop VM before deletion", "err", err, "vmid", v.ID)
-
-				continue
-			}
-
-			if !isSuccessful {
-				logger.Error("Can't stop VM before deletion", "vmid", v.ID)
 
 				continue
 			}
@@ -316,22 +312,23 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 
 		setDBVMStatus(v.ID, VMStatusDeleting)
 
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
+		err = waitForProxmoxTaskCompletion(parentCtx, task)
+		if errors.Is(err, ErrTaskFailed) {
+			logger.Error("Can't delete VM", "err", err, "vmid", v.ID)
+			setDBVMStatus(v.ID, VMStatusUnknown)
+
+			continue
+		}
+
 		if err != nil {
 			logger.Error("failed to wait for Proxmox task completion", "err", err, "vmid", v.ID)
 
 			continue
 		}
 
-		if isSuccessful {
-			err = db.DeleteVMByID(v.ID)
-			if err != nil {
-				logger.Error("failed to delete VM", "vmid", v.ID, "err", err)
-			}
-		} else {
-			// We could set the status as pre-creating to trigger a recreation, but
-			// for now we just set it to unknown
-			setDBVMStatus(v.ID, VMStatusUnknown)
+		err = db.DeleteVMByID(v.ID)
+		if err != nil {
+			logger.Error("failed to delete VM", "vmid", v.ID, "err", err)
 		}
 	}
 }
@@ -373,15 +370,11 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 			}
 		}
 
-		isSuccessful, err := runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
+		err = runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
 			return storage.DeleteContent(ctx, b.Volid)
 		})
 		if err != nil {
 			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
-		}
-
-		if !isSuccessful {
-			return fmt.Errorf("task deleting backup %s failed", b.Volid)
 		}
 
 		logger.Info("Deleted backup of deleted VM", "vmid", v.ID, "volid", b.Volid)
@@ -458,17 +451,11 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 				Value: v.Cores,
 			}
 
-			isSuccessful, err := configureVM(parentCtx, vm, coresOption)
+			err = configureVM(parentCtx, vm, coresOption)
 			if err != nil {
 				logger.Error("failed to set cores on VM", "vmid", v.ID, "err", err)
 
 				continue
-			}
-
-			logger.Debug("Task finished", "isSuccessful", isSuccessful)
-
-			if !isSuccessful {
-				logger.Error("failed to set cores on VM", "vmid", v.ID)
 			}
 		}
 
@@ -478,17 +465,11 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 				Value: v.RAM,
 			}
 
-			isSuccessful, err := configureVM(parentCtx, vm, ramOption)
+			err = configureVM(parentCtx, vm, ramOption)
 			if err != nil {
 				logger.Error("failed to set ram on VM", "vmid", v.ID, "err", err)
 
 				continue
-			}
-
-			logger.Debug("Task finished", "isSuccessful", isSuccessful)
-
-			if !isSuccessful {
-				logger.Error("failed to set ram on VM", "vmid", v.ID)
 			}
 		}
 
@@ -509,19 +490,13 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 		if size < v.Disk {
 			diff := v.Disk - size
 
-			isSuccessful, err := runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
+			err = runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
 				return vm.ResizeDisk(ctx, "scsi0", fmt.Sprintf("+%dG", diff))
 			})
 			if err != nil {
 				logger.Error("failed to resize disk on VM", "vmid", v.ID, "err", err)
 
 				continue
-			}
-
-			logger.Debug("Task finished", "isSuccessful", isSuccessful)
-
-			if !isSuccessful {
-				logger.Error("failed to resize disk on VM", "vmid", v.ID)
 			}
 		}
 
@@ -914,17 +889,9 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 			sshOption = gprox.VirtualMachineOption{Name: "delete", Value: "sshkeys"}
 		}
 
-		isSuccessful, err := configureVM(parentCtx, vm, sshOption)
+		err = configureVM(parentCtx, vm, sshOption)
 		if err != nil {
 			logger.Error("failed to set ssh keys on VM", "vmid", v.ID, "err", err)
-
-			continue
-		}
-
-		logger.Debug("Task finished", "isSuccessful", isSuccessful)
-
-		if !isSuccessful {
-			logger.Error("failed to set ssh keys on VM", "vmid", v.ID)
 
 			continue
 		}
