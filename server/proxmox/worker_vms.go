@@ -626,7 +626,7 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 		case vm.Status == string(VMStatusUnknown) && recognised:
 			adoptUnknownVM(parentCtx, vm, r)
 		case !recognised:
-			trackUnrecognisedStatus(vm, r)
+			trackUnrecognisedStatus(parentCtx, vm, r)
 		case r.Status != vm.Status &&
 			vm.UpdatedAt.Before(time.Now().Add(-1*time.Minute)) && // Avoid status flapping right after a status change from the APIs
 			vmLastTimePrelaunchMap[r.VMID].Before(time.Now().Add(-5*time.Minute)): // Avoid status flapping right after a prelaunch
@@ -667,7 +667,7 @@ func adoptUnknownVM(parentCtx context.Context, vm *db.VM, r *gprox.ClusterResour
 
 // trackUnrecognisedStatus sets the VM to unknown once Proxmox has reported
 // the same unrecognised status for long enough.
-func trackUnrecognisedStatus(vm *db.VM, r *gprox.ClusterResource) {
+func trackUnrecognisedStatus(parentCtx context.Context, vm *db.VM, r *gprox.ClusterResource) {
 	entry, exists := vmStatusTimeMap[r.VMID]
 
 	timeToWait := 1 * time.Minute
@@ -679,6 +679,18 @@ func trackUnrecognisedStatus(vm *db.VM, r *gprox.ClusterResource) {
 
 	if r.Status == "prelaunch" {
 		vmLastTimePrelaunchMap[r.VMID] = time.Now()
+
+		// A backup of a stopped VM keeps it in prelaunch for the whole backup
+		backingUp, err := vmLockedForBackup(parentCtx, r.Node, r.VMID)
+		if err != nil {
+			logger.Error("failed to check if VM in prelaunch is being backed up", "vmid", r.VMID, "node", r.Node, "err", err)
+		}
+
+		if backingUp {
+			delete(vmStatusTimeMap, r.VMID)
+
+			return
+		}
 	}
 
 	if !exists || entry.Value != r.Status {
@@ -703,6 +715,20 @@ func trackUnrecognisedStatus(vm *db.VM, r *gprox.ClusterResource) {
 	if updated {
 		notifyVMStatusUpdate(vm, string(VMStatusUnknown))
 	}
+}
+
+func vmLockedForBackup(parentCtx context.Context, nodeName string, vmid uint64) (bool, error) {
+	node, err := getProxmoxNode(parentCtx, client, nodeName)
+	if err != nil {
+		return false, err
+	}
+
+	vm, err := getProxmoxVM(parentCtx, node, int(vmid))
+	if err != nil {
+		return false, err
+	}
+
+	return vm.VirtualMachineConfig.Lock == "backup", nil
 }
 
 // applyStatusDrift sets the VM to the recognised status Proxmox reports
