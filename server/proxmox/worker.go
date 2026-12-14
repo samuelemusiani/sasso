@@ -108,9 +108,9 @@ func Worker(ctx context.Context) {
 		workerCycleDurationObserve("create_interfaces", func() { createInterfaces(ctx, vmNodes) })
 		workerCycleDurationObserve("configure_interfaces", func() { configureInterfaces(ctx, vmNodes) })
 
-		workerCycleDurationObserve("delete_backups", func() { deleteBackups(ctx, vmNodes) })
-		workerCycleDurationObserve("restore_backups", func() { restoreBackups(ctx, vmNodes) })
-		workerCycleDurationObserve("create_backups", func() { createBackups(ctx, vmNodes) })
+		workerCycleDurationObserve("delete_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeDelete, applyBackupDelete) })
+		workerCycleDurationObserve("restore_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeRestore, applyBackupRestore) })
+		workerCycleDurationObserve("create_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeCreate, applyBackupCreate) })
 
 		elapsed = time.Since(now)
 		workerCycleDuration.Observe(elapsed.Seconds())
@@ -1804,57 +1804,49 @@ func requeueInterfaceConfiguration(id uint) {
 	}
 }
 
-func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
+var (
+	errRetry        = errors.New("retry")
+	errLeavePending = errors.New("leave pending")
+)
+
+// processBackupRequests runs fn on every pending request of type reqType
+// whose VM is on the cluster. fn's error decides the request status: nil
+// completes it, errRetry counts an attempt, errLeavePending leaves it pending
+// and any other error fails it.
+func processBackupRequests(parentCtx context.Context, vmNodes map[uint64]string, reqType string, fn func(ctx context.Context, r *db.BackupRequest, node *gprox.Node) error) {
 	if parentCtx.Err() != nil {
 		return
 	}
 
-	logger.Debug("Deleting backups in worker")
+	logger.Debug("Processing backup requests in worker", "type", reqType)
 
-	bkr, err := db.GetBackupRequestWithStatusAndType(BackupRequestStatusPending, BackupRequestTypeDelete)
+	bkr, err := db.GetBackupRequestWithStatusAndType(BackupRequestStatusPending, reqType)
 	if err != nil {
-		logger.Error("failed to get backup requests", "status", BackupRequestStatusPending, "type", BackupRequestTypeDelete, "error", err)
+		logger.Error("failed to get backup requests", "status", BackupRequestStatusPending, "type", reqType, "error", err)
 
 		return
 	}
 
-	for _, r := range bkr {
+	for i := range bkr {
 		if parentCtx.Err() != nil {
 			return
 		}
 
+		r := &bkr[i]
+
 		if time.Since(r.CreatedAt) > backupRequestMaxAge {
-			logger.Error("Can't delete backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
+			logger.Error("Backup request is too old", "id", r.ID, "type", reqType, "vmid", r.VMID, "created_at", r.CreatedAt)
+			setDBBackupRequestStatus(r.ID, BackupRequestStatusFailed)
 
 			continue
 		}
 
-		logger.Debug("Deleting backup", "id", r.ID)
+		logger.Debug("Processing backup request", "id", r.ID, "type", reqType)
 
-		if r.Volid == nil {
-			logger.Error("Can't delete backup. Volid is nil", "id", r.ID)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		nodeName, ok := mapVMContent[uint64(r.VMID)]
+		nodeName, ok := vmNodes[uint64(r.VMID)]
 		if !ok {
-			logger.Error("Can't delete backup. Not found on cluster resources", "vmid", r.VMID)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
+			logger.Error("Backup request VM not found on cluster resources", "id", r.ID, "type", reqType, "vmid", r.VMID)
+			setDBBackupRequestStatus(r.ID, BackupRequestStatusFailed)
 
 			continue
 		}
@@ -1867,64 +1859,27 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			continue
 		}
 
-		storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-		if err != nil {
-			logger.Error("failed to get Proxmox storage", "storage", cBackup.Storage, "error", err)
+		err = fn(parentCtx, r, node)
+
+		switch {
+		case err == nil:
+			setDBBackupRequestStatus(r.ID, BackupRequestStatusCompleted)
+		case errors.Is(err, errRetry):
+			logger.Error("Backup request attempt failed", "id", r.ID, "type", reqType, "vmid", r.VMID, "error", err)
 			countBackupRequestAttempt(r.ID)
-
-			continue
+		case errors.Is(err, errLeavePending):
+			logger.Warn("Leaving backup request pending", "id", r.ID, "type", reqType, "vmid", r.VMID, "error", err)
+		default:
+			logger.Error("Backup request failed", "id", r.ID, "type", reqType, "vmid", r.VMID, "error", err)
+			setDBBackupRequestStatus(r.ID, BackupRequestStatusFailed)
 		}
+	}
+}
 
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := storage.DeleteContent(ctx, *r.Volid)
-
-		cancel()
-
-		if err != nil {
-			logger.Error("failed to delete content", "error", err)
-
-			// The request fails only if the backup is known to be gone,
-			// otherwise the error is considered transient.
-			backups, err := getProxmoxStorageBackups(parentCtx, storage, r.VMID)
-			if err == nil && !slices.ContainsFunc(backups, func(b *gprox.StorageContent) bool { return b.Volid == *r.Volid }) {
-				logger.Error("Can't delete backup. Volid not found on storage", "id", r.ID, "volid", *r.Volid)
-
-				err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-				if err != nil {
-					logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-				}
-
-				continue
-			}
-
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil {
-			logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		var status string
-		if isSuccessful {
-			status = BackupRequestStatusCompleted
-		} else {
-			status = BackupRequestStatusFailed
-		}
-
-		err = db.UpdateBackupRequestStatus(r.ID, status)
-		if err != nil {
-			logger.Error("failed to update backup request status", "status", status, "id", r.ID, "error", err)
-		}
+func setDBBackupRequestStatus(id uint, status string) {
+	err := db.UpdateBackupRequestStatus(id, status)
+	if err != nil {
+		logger.Error("failed to update backup request status", "status", status, "id", id, "error", err)
 	}
 }
 
@@ -1935,214 +1890,150 @@ func countBackupRequestAttempt(id uint) {
 	}
 }
 
-func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) { //nolint:maintidx
-	if parentCtx.Err() != nil {
-		return
+func applyBackupDelete(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) error {
+	if r.Volid == nil {
+		return errors.New("volid is nil")
 	}
 
-	logger.Debug("Restoring backups in worker")
-
-	bkr, err := db.GetBackupRequestWithStatusAndType(BackupRequestStatusPending, BackupRequestTypeRestore)
+	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
 	if err != nil {
-		logger.Error("failed to get backup requests", "status", BackupRequestStatusPending, "type", BackupRequestTypeRestore, "error", err)
-
-		return
+		return fmt.Errorf("%w: failed to get Proxmox storage %s: %w", errRetry, cBackup.Storage, err)
 	}
 
-	for _, r := range bkr {
-		if parentCtx.Err() != nil {
-			return
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	t, err := storage.DeleteContent(ctx, *r.Volid)
+
+	cancel()
+
+	if err != nil {
+		// The request fails only if the backup is known to be gone,
+		// otherwise the error is considered transient.
+		backups, lerr := getProxmoxStorageBackups(parentCtx, storage, r.VMID)
+		if lerr == nil && !slices.ContainsFunc(backups, func(b *gprox.StorageContent) bool { return b.Volid == *r.Volid }) {
+			return fmt.Errorf("volid %s not found on storage: %w", *r.Volid, err)
 		}
 
-		if time.Since(r.CreatedAt) > backupRequestMaxAge {
-			logger.Error("Can't restore backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		logger.Debug("Restoring backup", "id", r.ID)
-
-		if r.Volid == nil {
-			logger.Error("Can't restore backup. Volid is nil", "id", r.ID)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		nodeName, ok := mapVMContent[uint64(r.VMID)]
-		if !ok {
-			logger.Error("Can't restore backup. Not found on cluster resources", "vmid", r.VMID)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
-		if err != nil {
-			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		// The restore replaces the whole VM configuration with the one in the
-		// backup. Cores and RAM are forced to the values in the DB, which is
-		// authoritative for the resource limits, and the description to the
-		// marker, which older backups may lack.
-		v, err := db.GetVMByID(uint64(r.VMID))
-		if err != nil {
-			if errors.Is(err, db.ErrNotFound) {
-				logger.Error("Can't restore backup. VM not found in DB", "id", r.ID, "vmid", r.VMID)
-
-				err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-				if err != nil {
-					logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-				}
-
-				continue
-			}
-
-			logger.Error("failed to get VM from DB", "id", r.ID, "vmid", r.VMID, "error", err)
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		if v.Status != string(VMStatusStopped) || v.CreatedAt.After(r.CreatedAt) {
-			logger.Error("Can't restore backup. VM is not stopped or was created after the request", "id", r.ID, "vmid", r.VMID, "status", v.Status)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		// The restore recreates the disk at the size it had at backup time.
-		// This is the authoritative check: another restore of the same VM may
-		// have lowered the disk in the DB after the request was accepted.
-		// Any error fails the request instead of leaving it pending, as a
-		// pending restore blocks start and stop of the VM.
-		bkConfig, err := getProxmoxBackupConfig(parentCtx, node, *r.Volid)
-		if err != nil {
-			logger.Error("Can't restore backup. Backup disk size unknown", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		bkDisk, err := getSizeFromStorageString(bkConfig.SCSI0)
-		if err != nil {
-			logger.Error("Can't restore backup. Backup disk size unknown", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		if bkDisk > v.Disk {
-			logger.Error("Can't restore backup. Backup disk is larger than VM disk", "id", r.ID, "vmid", r.VMID, "backup_disk", bkDisk, "vm_disk", v.Disk)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		options := []gprox.VirtualMachineOption{
-			{Name: "force", Value: "1"},
-			{Name: "archive", Value: r.Volid},
-			{Name: "cores", Value: v.Cores},
-			{Name: "memory", Value: v.RAM},
-			{Name: "description", Value: vmMarker(v)},
-		}
-
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := node.NewVirtualMachine(ctx, int(r.VMID), options...)
-
-		cancel()
-
-		if err != nil {
-			logger.Error("failed to create new vm", "error", err)
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil && parentCtx.Err() != nil {
-			// The server is shutting down. The request stays pending, so the
-			// restore is performed again at the next start.
-			logger.Warn("Restore interrupted by shutdown, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			return
-		}
-
-		if err != nil || !isSuccessful {
-			logger.Error("failed to restore backup", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreFailed)
-			if errors.Is(err, errRestoredNetsNotReconciled) {
-				logger.Error("failed to reconcile network cards after failed restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
-
-				continue
-			}
-
-			if err != nil {
-				logger.Error("failed to reconcile VM after failed restore", "id", r.ID, "vmid", r.VMID, "error", err)
-			}
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		// The reconciliation must happen before the request is marked as
-		// completed: a VM with a pending restore request can't be started.
-		err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreSucceeded)
-		if errors.Is(err, errRestoredNetsNotReconciled) {
-			logger.Error("failed to reconcile network cards after restore, leaving request pending", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			continue
-		}
-
-		if err != nil {
-			logger.Error("failed to reconcile VM after restore, setting it to pre-configuring", "id", r.ID, "vmid", r.VMID, "error", err)
-
-			setDBVMStatus(uint64(r.VMID), VMStatusPreConfiguring)
-		}
-
-		err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusCompleted)
-		if err != nil {
-			logger.Error("failed to update backup request status", "status", BackupRequestStatusCompleted, "id", r.ID, "error", err)
-		}
+		return fmt.Errorf("%w: failed to delete content: %w", errRetry, err)
 	}
+
+	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+	if err != nil {
+		return fmt.Errorf("failed to wait for Proxmox task completion: %w", err)
+	}
+
+	if !isSuccessful {
+		return errors.New("delete task failed")
+	}
+
+	return nil
+}
+
+func applyBackupRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) error {
+	v, err := validateRestore(parentCtx, r, node)
+	if err != nil {
+		return err
+	}
+
+	// The restore replaces the whole VM configuration with the one in the
+	// backup. Cores and RAM are forced to the values in the DB, which is
+	// authoritative for the resource limits, and the description to the
+	// marker, which older backups may lack.
+	options := []gprox.VirtualMachineOption{
+		{Name: "force", Value: "1"},
+		{Name: "archive", Value: r.Volid},
+		{Name: "cores", Value: v.Cores},
+		{Name: "memory", Value: v.RAM},
+		{Name: "description", Value: vmMarker(v)},
+	}
+
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	t, err := node.NewVirtualMachine(ctx, int(r.VMID), options...)
+
+	cancel()
+
+	if err != nil {
+		return fmt.Errorf("%w: failed to create new vm: %w", errRetry, err)
+	}
+
+	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+	if err != nil && parentCtx.Err() != nil {
+		// The server is shutting down. The request stays pending, so the
+		// restore is performed again at the next start.
+		return fmt.Errorf("%w: restore interrupted by shutdown: %w", errLeavePending, err)
+	}
+
+	if err == nil && !isSuccessful {
+		err = errors.New("restore task failed")
+	}
+
+	if err != nil {
+		rerr := reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreFailed)
+		if errors.Is(rerr, errRestoredNetsNotReconciled) {
+			return fmt.Errorf("%w: restore failed (%w), then %w", errLeavePending, err, rerr)
+		}
+
+		if rerr != nil {
+			logger.Error("failed to reconcile VM after failed restore", "id", r.ID, "vmid", r.VMID, "error", rerr)
+		}
+
+		return fmt.Errorf("failed to restore backup: %w", err)
+	}
+
+	// The reconciliation must happen before the request is marked as
+	// completed: a VM with a pending restore request can't be started.
+	err = reconcileVMAfterRestore(parentCtx, node, uint64(r.VMID), restoreSucceeded)
+	if errors.Is(err, errRestoredNetsNotReconciled) {
+		return fmt.Errorf("%w: %w", errLeavePending, err)
+	}
+
+	if err != nil {
+		logger.Error("failed to reconcile VM after restore, setting it to pre-configuring", "id", r.ID, "vmid", r.VMID, "error", err)
+
+		setDBVMStatus(uint64(r.VMID), VMStatusPreConfiguring)
+	}
+
+	return nil
+}
+
+// validateRestore returns the VM to restore. Every error but a DB failure
+// fails the request instead of leaving it pending, as a pending restore
+// blocks start and stop of the VM.
+func validateRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) (*db.VM, error) {
+	if r.Volid == nil {
+		return nil, errors.New("volid is nil")
+	}
+
+	v, err := db.GetVMByID(uint64(r.VMID))
+	if errors.Is(err, db.ErrNotFound) {
+		return nil, errors.New("VM not found in DB")
+	}
+
+	if err != nil {
+		return nil, fmt.Errorf("%w: failed to get VM from DB: %w", errRetry, err)
+	}
+
+	if v.Status != string(VMStatusStopped) || v.CreatedAt.After(r.CreatedAt) {
+		return nil, fmt.Errorf("VM is %s or was created after the request", v.Status)
+	}
+
+	// The restore recreates the disk at the size it had at backup time.
+	// This is the authoritative check: another restore of the same VM may
+	// have lowered the disk in the DB after the request was accepted.
+	bkConfig, err := getProxmoxBackupConfig(parentCtx, node, *r.Volid)
+	if err != nil {
+		return nil, fmt.Errorf("backup disk size unknown: %w", err)
+	}
+
+	bkDisk, err := getSizeFromStorageString(bkConfig.SCSI0)
+	if err != nil {
+		return nil, fmt.Errorf("backup disk size unknown: %w", err)
+	}
+
+	if bkDisk > v.Disk {
+		return nil, fmt.Errorf("backup disk (%d) is larger than VM disk (%d)", bkDisk, v.Disk)
+	}
+
+	return v, nil
 }
 
 // restoreOutcome tells reconcileVMAfterRestore whether the Proxmox restore
@@ -2343,113 +2234,38 @@ func reconcileRestoredDisk(vm *gprox.VirtualMachine, v *db.VM, outcome restoreOu
 	return nil
 }
 
-func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
-	if parentCtx.Err() != nil {
-		return
-	}
-
-	logger.Debug("Creating backups in worker")
-
-	bkr, err := db.GetBackupRequestWithStatusAndType(BackupRequestStatusPending, BackupRequestTypeCreate)
+func applyBackupCreate(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) error {
+	notes, err := generateBackNotes(r.Name, r.Notes, r.OwnerID, r.OwnerType)
 	if err != nil {
-		logger.Error("failed to get backup requests", "status", BackupRequestStatusPending, "type", BackupRequestTypeCreate, "error", err)
-
-		return
+		return fmt.Errorf("failed to generate backup notes: %w", err)
 	}
 
-	for _, r := range bkr {
-		if parentCtx.Err() != nil {
-			return
-		}
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	t, err := node.Vzdump(ctx, &gprox.VirtualMachineBackupOptions{
+		Storage:       cBackup.Storage,
+		VMID:          uint64(r.VMID),
+		Mode:          "snapshot",
+		Remove:        false,
+		Compress:      "zstd",
+		NotesTemplate: notes,
+	})
 
-		if time.Since(r.CreatedAt) > backupRequestMaxAge {
-			logger.Error("Can't create backup. Request is too old", "id", r.ID, "vmid", r.VMID, "created_at", r.CreatedAt)
+	cancel()
 
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		logger.Debug("Creating backup", "id", r.ID)
-
-		nodeName, ok := mapVMContent[uint64(r.VMID)]
-		if !ok {
-			logger.Error("Can't create backup. Not found on cluster resources", "vmid", r.VMID)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		node, err := getProxmoxNode(parentCtx, client, nodeName)
-		if err != nil {
-			logger.Error("failed to get Proxmox node", "node", nodeName, "error", err)
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		notes, err := generateBackNotes(r.Name, r.Notes, r.OwnerID, r.OwnerType)
-		if err != nil {
-			logger.Error("failed to generate backup notes", "error", err)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := node.Vzdump(ctx, &gprox.VirtualMachineBackupOptions{
-			Storage:       cBackup.Storage,
-			VMID:          uint64(r.VMID),
-			Mode:          "snapshot",
-			Remove:        false,
-			Compress:      "zstd",
-			NotesTemplate: notes,
-		})
-
-		cancel()
-
-		if err != nil {
-			logger.Error("failed to create vzdump", "error", err)
-			countBackupRequestAttempt(r.ID)
-
-			continue
-		}
-
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil {
-			logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
-			if err != nil {
-				logger.Error("failed to update backup request status to failed", "id", r.ID, "error", err)
-			}
-
-			continue
-		}
-
-		var status string
-		if isSuccessful {
-			status = BackupRequestStatusCompleted
-		} else {
-			status = BackupRequestStatusFailed
-		}
-
-		err = db.UpdateBackupRequestStatus(r.ID, status)
-		if err != nil {
-			logger.Error("failed to update backup request status", "status", status, "id", r.ID, "error", err)
-		}
+	if err != nil {
+		return fmt.Errorf("%w: failed to create vzdump: %w", errRetry, err)
 	}
+
+	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+	if err != nil {
+		return fmt.Errorf("failed to wait for Proxmox task completion: %w", err)
+	}
+
+	if !isSuccessful {
+		return errors.New("vzdump task failed")
+	}
+
+	return nil
 }
 
 func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
