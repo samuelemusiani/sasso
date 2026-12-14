@@ -206,6 +206,13 @@ func objectCountHelper() {
 	}
 }
 
+func setDBVNetStatus(v *db.Net, s VMStatus) {
+	err := db.UpdateVNetStatus(v.ID, string(s))
+	if err != nil {
+		logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", s, "err", err)
+	}
+}
+
 func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	if parentCtx.Err() != nil {
 		return
@@ -213,7 +220,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 	logger.Debug("Creating VNets in worker")
 
-	vnets, err := db.GetVNetsWithStatus(string(VMStatusPreCreating))
+	vnets, err := db.GetVNetsWithStatus(string(VNetStatusPreCreating))
 	if err != nil {
 		logger.Error("failed to get VNets with 'pre-creating' status", "error", err)
 
@@ -247,10 +254,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 		created = append(created, v)
 
-		err = db.UpdateVNetStatus(v.ID, string(VNetStatusCreating))
-		if err != nil {
-			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusCreating, "err", err)
-		}
+		setDBVNetStatus(&v, VNetStatusCreating)
 	}
 
 	if len(created) == 0 {
@@ -279,10 +283,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
 		for _, v := range created {
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 		}
 
 		return
@@ -291,10 +292,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 	logger.Debug("SDN changes applied successfully")
 
 	for _, v := range created {
-		err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
-		if err != nil {
-			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
-		}
+		setDBVNetStatus(&v, VNetStatusReady)
 	}
 }
 
@@ -396,10 +394,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 
 		deleted = append(deleted, v)
 
-		err = db.UpdateVNetStatus(v.ID, string(VNetStatusDeleting))
-		if err != nil {
-			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusDeleting, "err", err)
-		}
+		setDBVNetStatus(&v, VNetStatusDeleting)
 	}
 
 	if len(deleted) == 0 {
@@ -437,10 +432,7 @@ func deleteVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
 		for _, v := range deleted {
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 		}
 	}
 }
@@ -461,6 +453,13 @@ func vmHasMarker(parentCtx context.Context, nodeName string, v *db.VM) (bool, er
 	}
 
 	return strings.TrimSpace(vm.VirtualMachineConfig.Description) == vmMarker(v), nil
+}
+
+func setDBVMStatus(id uint64, s VMStatus) {
+	err := db.UpdateVMStatus(id, string(s))
+	if err != nil {
+		logger.Error("failed to update status of VM", "vmid", id, "new_status", s, "err", err)
+	}
 }
 
 // createVMs creates VMs from proxmox that are in the 'pre-creating' status.
@@ -515,10 +514,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		if _, ok := usedVMIDs[v.ID]; ok {
 			logger.Error("VMID already in use on Proxmox, not cloning. Setting status to unknown", "vmid", v.ID)
 
-			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusUnknown)
 
 			continue
 		}
@@ -575,10 +571,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 			continue
 		}
 
-		err = db.UpdateVMStatus(v.ID, string(VMStatusCreating))
-		if err != nil {
-			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusCreating, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusCreating)
 
 		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
 		if err != nil {
@@ -588,17 +581,11 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		}
 
 		if isSuccessful {
-			err = db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusPreConfiguring)
 		} else {
 			// We could set the status as pre-creating to trigger a recreation, but
 			// for now we just set it to unknown
-			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusUnknown)
 		}
 	}
 }
@@ -714,10 +701,7 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 			continue
 		}
 
-		err = db.UpdateVMStatus(v.ID, string(VMStatusDeleting))
-		if err != nil {
-			logger.Warn("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusDeleting, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusDeleting)
 
 		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
 		if err != nil {
@@ -734,10 +718,7 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		} else {
 			// We could set the status as pre-creating to trigger a recreation, but
 			// for now we just set it to unknown
-			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusUnknown)
 		}
 	}
 }
@@ -881,19 +862,13 @@ func configureVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		logger.Debug("SDN changes applied successfully")
 
 		for _, v := range updated {
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusReady)
 		}
 	} else {
 		logger.Error("failed to apply SDN changes in Proxmox")
 
 		for _, v := range updated {
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 		}
 	}
 }
@@ -940,10 +915,7 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if !ok {
 			logger.Warn("VNet not found in Proxmox. Setting status to unknown", "vnet", v.Name)
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 
 			continue
 		}
@@ -951,10 +923,7 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if pvn.Tag != v.Tag {
 			logger.Warn("VNet tag mismatch. Setting status to unknown", "vnet", v.Name, "db_tag", v.Tag, "proxmox_tag", pvn.Tag)
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 
 			continue
 		}
@@ -966,10 +935,7 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if v.VlanAware != intToBool(pvn.VlanAware) {
 			logger.Warn("VNet vlan_aware mismatch. Setting status to unknown", "vnet", v.Name, "db_vlan_aware", v.VlanAware, "proxmox_vlan_aware", intToBool(pvn.VlanAware))
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 
 			continue
 		}
@@ -1009,10 +975,7 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if !ok {
 			logger.Warn("VNet in 'creating' status not found in Proxmox. Setting status to pre-creating", "vnet", v.Name)
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusPreCreating))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusPreCreating, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusPreCreating)
 
 			continue
 		}
@@ -1021,20 +984,14 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if pvn.Name != v.Name || pvn.Tag != v.Tag || pvn.State != "" {
 			logger.Warn("VNet in 'creating' status found in Proxmox. But it has different configuration. Setting status to unknown", "vnet", v.Name, "db_name", v.Name, "proxmox_name", pvn.Name, "db_tag", v.Tag, "proxmox_tag", pvn.Tag)
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 
 			continue
 		}
 
 		logger.Info("VNet in 'creating' status found in Proxmox with correct configuration. Setting status to ready", "vnet", v.Name)
 
-		err = db.UpdateVNetStatus(v.ID, string(VNetStatusReady))
-		if err != nil {
-			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusReady, "err", err)
-		}
+		setDBVNetStatus(&v, VNetStatusReady)
 	}
 
 	// Handle 'deleting' VNets
@@ -1061,20 +1018,14 @@ func updateVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 		if pvn.Name != v.Name || pvn.Tag != v.Tag {
 			logger.Warn("VNet in 'deleting' status found in Proxmox. But it has different configuration. Setting status to unknown", "vnet", v.Name, "db_name", v.Name, "proxmox_name", pvn.Name, "db_tag", v.Tag, "proxmox_tag", pvn.Tag)
 
-			err = db.UpdateVNetStatus(v.ID, string(VNetStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusUnknown, "err", err)
-			}
+			setDBVNetStatus(&v, VNetStatusUnknown)
 
 			continue
 		}
 
 		logger.Warn("VNet in 'deleting' status found in Proxmox. Setting status to pre-deleting to trigger deletion", "vnet", v.Name)
 
-		err = db.UpdateVNetStatus(v.ID, string(VNetStatusPreDeleting))
-		if err != nil {
-			logger.Error("failed to update status of VNet", "vnet", v.Name, "new_status", VNetStatusPreDeleting, "err", err)
-		}
+		setDBVNetStatus(&v, VNetStatusPreDeleting)
 	}
 }
 
@@ -1138,15 +1089,12 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			}
 
 			// Status to write in the row. The VM is not stopped here.
-			newStatus := string(VMStatusUnknown)
+			newStatus := VMStatusUnknown
 			if vm.Status == string(VMStatusRunning) || vm.Status == string(VMStatusPaused) {
-				newStatus = vm.Status
+				newStatus = VMStatus(vm.Status)
 			}
 
-			err = db.UpdateVMStatus(v.ID, newStatus)
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", newStatus, "err", err)
-			}
+			setDBVMStatus(v.ID, newStatus)
 
 			continue
 		}
@@ -1235,10 +1183,7 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 		}
 
 		// A VM reaches this point only if Proxmox reports it stopped
-		err = db.UpdateVMStatus(v.ID, string(VMStatusStopped))
-		if err != nil {
-			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusStopped, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusStopped)
 
 		logger.Debug("VM configured", "vm", vm)
 	}
@@ -1523,10 +1468,7 @@ func updateVMsCreatingDeleting(parentCtx context.Context, resources []*gprox.Clu
 		if !ok {
 			logger.Warn("VM in 'creating' status not found in Proxmox. Setting status to 'pre-creating'", "vmid", v.ID)
 
-			err := db.UpdateVMStatus(v.ID, string(VMStatusPreCreating))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreCreating, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusPreCreating)
 
 			continue
 		}
@@ -1541,20 +1483,14 @@ func updateVMsCreatingDeleting(parentCtx context.Context, resources []*gprox.Clu
 		if !matches {
 			logger.Error("VM in 'creating' status found in Proxmox but not created by sasso for this row. Setting status to 'unknown'", "vmid", v.ID, "node", r.Node)
 
-			err = db.UpdateVMStatus(v.ID, string(VMStatusUnknown))
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusUnknown, "err", err)
-			}
+			setDBVMStatus(v.ID, VMStatusUnknown)
 
 			continue
 		}
 
 		logger.Info("VM in 'creating' status found in Proxmox. Setting status to 'pre-configuring'", "vmid", v.ID)
 
-		err = db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
-		if err != nil {
-			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusPreConfiguring)
 	}
 
 	deletingVMs, err := db.GetVMsWithStatus(string(VMStatusDeleting))
@@ -1579,10 +1515,7 @@ func updateVMsCreatingDeleting(parentCtx context.Context, resources []*gprox.Clu
 
 		logger.Warn("VM in 'deleting' status found in Proxmox. Setting status to 'pre-deleting' to trigger deletion", "vmid", v.ID)
 
-		err := db.UpdateVMStatus(v.ID, string(VMStatusPreDeleting))
-		if err != nil {
-			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreDeleting, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusPreDeleting)
 	}
 }
 
@@ -1597,10 +1530,7 @@ func updateVMsConfiguring() {
 	for _, v := range configuringVMs {
 		logger.Warn("VM in 'configuring' status found. Setting status to 'pre-configuring' to trigger reconfiguration", "vmid", v.ID)
 
-		err := db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
-		if err != nil {
-			logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
-		}
+		setDBVMStatus(v.ID, VMStatusPreConfiguring)
 	}
 }
 
@@ -2338,10 +2268,7 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		if err != nil {
 			logger.Error("failed to reconcile VM after restore, setting it to pre-configuring", "id", r.ID, "vmid", r.VMID, "error", err)
 
-			err = db.UpdateVMStatus(uint64(r.VMID), string(VMStatusPreConfiguring))
-			if err != nil {
-				logger.Error("failed to set VM to pre-configuring", "vmid", r.VMID, "error", err)
-			}
+			setDBVMStatus(uint64(r.VMID), VMStatusPreConfiguring)
 		}
 
 		err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusCompleted)
