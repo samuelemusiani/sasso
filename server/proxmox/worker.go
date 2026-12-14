@@ -105,8 +105,8 @@ func Worker(ctx context.Context) {
 		workerCycleDurationObserve("configure_ssh_keys", func() { configureSSHKeys(ctx, vmNodes) })
 		workerCycleDurationObserve("configure_vms", func() { configureVMs(ctx, vmNodes) })
 
-		workerCycleDurationObserve("create_interfaces", func() { createInterfaces(ctx, vmNodes) })
 		workerCycleDurationObserve("delete_interfaces", func() { deleteInterfaces(ctx, vmNodes) })
+		workerCycleDurationObserve("create_interfaces", func() { createInterfaces(ctx, vmNodes) })
 		workerCycleDurationObserve("configure_interfaces", func() { configureInterfaces(ctx, vmNodes) })
 
 		workerCycleDurationObserve("delete_backups", func() { deleteBackups(ctx, vmNodes) })
@@ -1786,19 +1786,32 @@ func createInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 	}
 }
 
+// deleteInterfaces removes the cards of interfaces in 'pre-deleting' status.
+// Interfaces left in 'deleting' by a failed or interrupted task are retried:
+// if their card is already gone only the row is deleted. It must run before
+// createInterfaces, which could otherwise reuse the netX index of such a card.
 func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 	if parentCtx.Err() != nil {
 		return
 	}
 
-	logger.Debug("Configuring interfaces in worker")
+	logger.Debug("Deleting interfaces in worker")
 
 	interfaces, err := db.GetInterfacesWithStatus(string(InterfaceStatusPreDeleting))
 	if err != nil {
-		logger.Error("failed to get interfaces with 'pre-creating' status", "error", err)
+		logger.Error("failed to get interfaces with 'pre-deleting' status", "error", err)
 
 		return
 	}
+
+	deleting, err := db.GetInterfacesWithStatus(string(InterfaceStatusDeleting))
+	if err != nil {
+		logger.Error("failed to get interfaces with 'deleting' status", "error", err)
+
+		return
+	}
+
+	interfaces = append(interfaces, deleting...)
 
 	for _, iface := range interfaces {
 		if parentCtx.Err() != nil {
@@ -1807,72 +1820,56 @@ func deleteInterfaces(parentCtx context.Context, vmNodes map[uint64]string) {
 
 		nodeName, ok := vmNodes[uint64(iface.VMID)]
 		if !ok {
-			logger.Error("Can't configure interface. VM not found on cluster resources", "vmid", iface.VMID, "interface_id", iface.ID)
+			logger.Error("Can't delete interface. VM not found on cluster resources", "vmid", iface.VMID, "interface_id", iface.ID)
 
 			continue
 		}
 
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		node, err := client.Node(ctx, nodeName)
-
-		cancel()
-
+		node, err := getProxmoxNode(parentCtx, client, nodeName)
 		if err != nil {
-			logger.Error("Can't get node. Can't configure interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
+			logger.Error("Can't get node. Can't delete interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
 
 			continue
 		}
 
-		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
-		vm, err := node.VirtualMachine(ctx, int(iface.VMID))
-
-		cancel()
-
+		vm, err := getProxmoxVM(parentCtx, node, int(iface.VMID))
 		if err != nil {
-			logger.Error("Can't get VM. Can't configure VM", "err", err, "vmid", iface.VMID)
+			logger.Error("Can't get VM. Can't delete interface", "err", err, "vmid", iface.VMID, "interface_id", iface.ID)
 
 			continue
 		}
 
-		ctx, cancel = context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := vm.Config(ctx, gprox.VirtualMachineOption{
-			Name:  "delete",
-			Value: fmt.Sprintf("net%d,ipconfig%d", iface.LocalID, iface.LocalID),
-		})
+		if _, ok := vm.VirtualMachineConfig.Nets[fmt.Sprintf("net%d", iface.LocalID)]; ok {
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			t, err := vm.Config(ctx, gprox.VirtualMachineOption{
+				Name:  "delete",
+				Value: fmt.Sprintf("net%d,ipconfig%d", iface.LocalID, iface.LocalID),
+			})
 
-		cancel()
+			cancel()
 
-		if err != nil {
-			logger.Error("failed to remove network interface from Proxmox VM", "error", err)
+			if err != nil {
+				logger.Error("failed to remove network interface from Proxmox VM", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
 
-			continue
-		}
+				continue
+			}
 
-		err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusDeleting))
-		if err != nil {
-			logger.Error("failed to update interface status to deleting", "interface", iface, "err", err)
+			err = db.UpdateInterfaceStatus(iface.ID, string(InterfaceStatusDeleting))
+			if err != nil {
+				logger.Error("failed to update interface status to deleting", "interface", iface, "err", err)
+			}
 
-			continue
-		}
+			isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+			if err != nil || !isSuccessful {
+				logger.Error("failed to remove network interface from Proxmox VM, retrying in the next cycle", "interface_id", iface.ID, "vmid", iface.VMID, "error", err)
 
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-		if err != nil {
-			logger.Error("failed to wait for Proxmox task completion", "error", err)
-
-			continue
-		}
-
-		if !isSuccessful {
-			logger.Error("failed to remove network interface from Proxmox VM")
-
-			continue
+				continue
+			}
 		}
 
 		err = db.DeleteInterfaceByID(iface.ID)
 		if err != nil {
 			logger.Error("failed to delete interface from DB", "interface", iface, "err", err)
-
-			continue
 		}
 	}
 }
