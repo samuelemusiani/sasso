@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net/url"
 	"slices"
 	"strconv"
@@ -591,7 +590,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		if isSuccessful {
 			err = db.UpdateVMStatus(v.ID, string(VMStatusPreConfiguring))
 			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusStopped, "err", err)
+				logger.Error("failed to update status of VM", "vmid", v.ID, "new_status", VMStatusPreConfiguring, "err", err)
 			}
 		} else {
 			// We could set the status as pre-creating to trigger a recreation, but
@@ -726,8 +725,6 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 
 			continue
 		}
-
-		cancel()
 
 		if isSuccessful {
 			err = db.DeleteVMByID(v.ID)
@@ -2040,10 +2037,10 @@ func deleteBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			continue
 		}
 
-		slog.Debug("Deleting backup", "id", r.ID)
+		logger.Debug("Deleting backup", "id", r.ID)
 
 		if r.Volid == nil {
-			slog.Error("Can't delete backup. Volid is nil", "id", r.ID)
+			logger.Error("Can't delete backup. Volid is nil", "id", r.ID)
 
 			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
 			if err != nil {
@@ -2171,10 +2168,10 @@ func restoreBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			continue
 		}
 
-		slog.Debug("Restoring backup", "id", r.ID)
+		logger.Debug("Restoring backup", "id", r.ID)
 
 		if r.Volid == nil {
-			slog.Error("Can't restore backup. Volid is nil", "id", r.ID)
+			logger.Error("Can't restore backup. Volid is nil", "id", r.ID)
 
 			err = db.UpdateBackupRequestStatus(r.ID, BackupRequestStatusFailed)
 			if err != nil {
@@ -2582,7 +2579,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 			continue
 		}
 
-		slog.Debug("Creating backup", "id", r.ID)
+		logger.Debug("Creating backup", "id", r.ID)
 
 		nodeName, ok := mapVMContent[uint64(r.VMID)]
 		if !ok {
@@ -2629,7 +2626,7 @@ func createBackups(parentCtx context.Context, mapVMContent map[uint64]string) {
 		cancel()
 
 		if err != nil {
-			slog.Error("failed to create vzdump", "error", err)
+			logger.Error("failed to create vzdump", "error", err)
 			countBackupRequestAttempt(r.ID)
 
 			continue
