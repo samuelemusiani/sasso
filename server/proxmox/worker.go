@@ -1200,13 +1200,11 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 		return
 	}
 
-	// Map all vms to a map
 	vmMap := make(map[uint64]*db.VM)
 	for i := range activeVMs {
 		vmMap[activeVMs[i].ID] = &activeVMs[i]
 	}
 
-	// Updates all DB VM's status
 	for _, r := range resources {
 		if r.Type != "qemu" {
 			continue
@@ -1218,113 +1216,109 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 			continue
 		}
 
-		statusInSlices := slices.Contains(allVMStatus, r.Status)
-		// If the VMs status becomes normal we need to delete it from the map
-		if statusInSlices {
+		recognised := slices.Contains(allVMStatus, r.Status)
+		if recognised {
 			delete(vmStatusTimeMap, r.VMID)
-		}
-
-		lastTimeVMWasPrelaunch, hasLastTimeVMWasPrelaunch := vmLastTimePrelaunchMap[r.VMID]
-		if !hasLastTimeVMWasPrelaunch {
-			lastTimeVMWasPrelaunch = time.Time{}
 		}
 
 		switch {
-		case vm.Status == string(VMStatusUnknown) && statusInSlices:
-			matches, err := vmHasMarker(parentCtx, r.Node, vm)
-			if err != nil {
-				logger.Error("failed to check identity of VM with unknown status", "vmid", r.VMID, "node", r.Node, "err", err)
-
-				continue
-			}
-
-			if !matches {
-				logger.Warn("VM on Proxmox was not created by sasso for this row, leaving status unknown", "vmid", r.VMID, "node", r.Node)
-
-				continue
-			}
-
-			logger.Warn("VM changed status from unknown to a known status", "vmid", r.VMID, "new_status", r.Status)
-
-			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, r.Status)
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
-			}
-
-			if !updated {
-				continue
-			}
-
-			notifyVMStatusUpdate(vm, r.Status)
-
-			delete(vmStatusTimeMap, r.VMID)
-		case !statusInSlices:
-			vmStatusTimeMapEntry, exists := vmStatusTimeMap[r.VMID]
-
-			timeToWait := 1 * time.Minute
-			// VMs can be in the 'prelaunch' status during a backup, so we give it more time
-			// before setting the status to unknown
-			if exists && vmStatusTimeMapEntry.Value == "prelaunch" {
-				timeToWait = 5 * time.Minute
-			}
-
-			if r.Status == "prelaunch" {
-				vmLastTimePrelaunchMap[r.VMID] = time.Now()
-			}
-
-			if exists && time.Since(vmStatusTimeMapEntry.Time) > timeToWait && vmStatusTimeMapEntry.Value == r.Status {
-				logger.Error("VM status unrecognised, setting status to unknown", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
-
-				updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, string(VMStatusUnknown))
-				if err != nil {
-					logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
-				}
-
-				delete(vmStatusTimeMap, r.VMID)
-
-				if !updated {
-					continue
-				}
-
-				notifyVMStatusUpdate(vm, string(VMStatusUnknown))
-			} else if !exists || vmStatusTimeMapEntry.Value != r.Status {
-				t := time.Now()
-				// if exists {
-				// 	t = vmStatusTimeMapEntry.Time
-				// }
-				vmStatusTimeMap[r.VMID] = stringTime{
-					Value: r.Status,
-					Time:  t,
-				}
-			}
+		case vm.Status == string(VMStatusUnknown) && recognised:
+			adoptUnknownVM(parentCtx, vm, r)
+		case !recognised:
+			trackUnrecognisedStatus(vm, r)
 		case r.Status != vm.Status &&
 			vm.UpdatedAt.Before(time.Now().Add(-1*time.Minute)) && // Avoid status flapping right after a status change from the APIs
-			lastTimeVMWasPrelaunch.Before(time.Now().Add(-5*time.Minute)): // Avoid status flapping right after a prelaunch
-			logger.Warn("VM changed status on proxmox unexpectedly", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
-
-			status := r.Status
-			if !statusInSlices {
-				logger.Error("VM status not recognised, setting status to unknown", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
-
-				status = string(VMStatusUnknown)
-			}
-
-			delete(vmStatusTimeMap, r.VMID)
-
-			updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, status)
-			if err != nil {
-				logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", status, "err", err)
-			}
-
-			if !updated {
-				continue
-			}
-
-			notifyVMStatusUpdate(vm, status)
+			vmLastTimePrelaunchMap[r.VMID].Before(time.Now().Add(-5*time.Minute)): // Avoid status flapping right after a prelaunch
+			applyStatusDrift(vm, r)
 		}
 	}
 
-	// Check if some VM that should be in proxmox is not present
+	markMissingVMsUnknown(activeVMs, resources)
+}
+
+// adoptUnknownVM sets an unknown VM to its Proxmox status if the VM on
+// Proxmox carries the marker of this row.
+func adoptUnknownVM(parentCtx context.Context, vm *db.VM, r *gprox.ClusterResource) {
+	matches, err := vmHasMarker(parentCtx, r.Node, vm)
+	if err != nil {
+		logger.Error("failed to check identity of VM with unknown status", "vmid", r.VMID, "node", r.Node, "err", err)
+
+		return
+	}
+
+	if !matches {
+		logger.Warn("VM on Proxmox was not created by sasso for this row, leaving status unknown", "vmid", r.VMID, "node", r.Node)
+
+		return
+	}
+
+	logger.Warn("VM changed status from unknown to a known status", "vmid", r.VMID, "new_status", r.Status)
+
+	updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, r.Status)
+	if err != nil {
+		logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
+	}
+
+	if updated {
+		notifyVMStatusUpdate(vm, r.Status)
+	}
+}
+
+// trackUnrecognisedStatus sets the VM to unknown once Proxmox has reported
+// the same unrecognised status for long enough.
+func trackUnrecognisedStatus(vm *db.VM, r *gprox.ClusterResource) {
+	entry, exists := vmStatusTimeMap[r.VMID]
+
+	timeToWait := 1 * time.Minute
+	// VMs can be in the 'prelaunch' status during a backup, so we give it more time
+	// before setting the status to unknown
+	if exists && entry.Value == "prelaunch" {
+		timeToWait = 5 * time.Minute
+	}
+
+	if r.Status == "prelaunch" {
+		vmLastTimePrelaunchMap[r.VMID] = time.Now()
+	}
+
+	if !exists || entry.Value != r.Status {
+		vmStatusTimeMap[r.VMID] = stringTime{Value: r.Status, Time: time.Now()}
+
+		return
+	}
+
+	if time.Since(entry.Time) <= timeToWait {
+		return
+	}
+
+	logger.Error("VM status unrecognised, setting status to unknown", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
+
+	updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, string(VMStatusUnknown))
+	if err != nil {
+		logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", VMStatusUnknown, "err", err)
+	}
+
+	delete(vmStatusTimeMap, r.VMID)
+
+	if updated {
+		notifyVMStatusUpdate(vm, string(VMStatusUnknown))
+	}
+}
+
+// applyStatusDrift sets the VM to the recognised status Proxmox reports
+func applyStatusDrift(vm *db.VM, r *gprox.ClusterResource) {
+	logger.Warn("VM changed status on proxmox unexpectedly", "vmid", r.VMID, "new_status", r.Status, "old_status", vm.Status)
+
+	updated, err := db.UpdateVMStatusIfStatus(r.VMID, vm.Status, r.Status)
+	if err != nil {
+		logger.Error("failed to update status of VM", "vmid", r.VMID, "new_status", r.Status, "err", err)
+	}
+
+	if updated {
+		notifyVMStatusUpdate(vm, r.Status)
+	}
+}
+
+func markMissingVMsUnknown(activeVMs []db.VM, resources []*gprox.ClusterResource) {
 	proxmoxVmsIDs := make([]uint64, 0, len(resources))
 	for _, r := range resources {
 		proxmoxVmsIDs = append(proxmoxVmsIDs, r.VMID)
