@@ -1337,7 +1337,9 @@ func updateVMsActive(parentCtx context.Context, resources []*gprox.ClusterResour
 
 		statusInSlices := slices.Contains(allVMStatus, r.Status)
 		// If the VMs status becomes normal we need to delete it from the map
-		delete(vmStatusTimeMap, r.VMID)
+		if statusInSlices {
+			delete(vmStatusTimeMap, r.VMID)
+		}
 
 		lastTimeVMWasPrelaunch, hasLastTimeVMWasPrelaunch := vmLastTimePrelaunchMap[r.VMID]
 		if !hasLastTimeVMWasPrelaunch {
