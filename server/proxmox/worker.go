@@ -688,20 +688,9 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		if vm.Status == "running" {
-			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-			task, err := vm.Stop(ctx)
-
-			cancel()
-
+			isSuccessful, err := runTask(parentCtx, vm.Stop)
 			if err != nil {
 				logger.Error("Can't stop VM before deletion", "err", err, "vmid", v.ID)
-
-				continue
-			}
-
-			isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
-			if err != nil {
-				logger.Error("Can't wait for stop VM task completion", "err", err, "vmid", v.ID)
 
 				continue
 			}
@@ -783,16 +772,9 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 			}
 		}
 
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		t, err := storage.DeleteContent(ctx, b.Volid)
-
-		cancel()
-
-		if err != nil {
-			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
-		}
-
-		isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
+		isSuccessful, err := runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
+			return storage.DeleteContent(ctx, b.Volid)
+		})
 		if err != nil {
 			return fmt.Errorf("failed to delete backup %s: %w", b.Volid, err)
 		}
@@ -1179,21 +1161,13 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 		}
 
 		if size < v.Disk {
-			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 			diff := v.Disk - size
-			t, err := vm.ResizeDisk(ctx, "scsi0", fmt.Sprintf("+%dG", diff))
 
-			cancel()
-
+			isSuccessful, err := runTask(parentCtx, func(ctx context.Context) (*gprox.Task, error) {
+				return vm.ResizeDisk(ctx, "scsi0", fmt.Sprintf("+%dG", diff))
+			})
 			if err != nil {
-				logger.Error("failed to set resize disk on VM", "vmid", v.ID, "error", err)
-
-				continue
-			}
-
-			isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, t)
-			if err != nil {
-				logger.Error("failed to wait for resize disk task completion", "vmid", v.ID, "err", err)
+				logger.Error("failed to resize disk on VM", "vmid", v.ID, "err", err)
 
 				continue
 			}

@@ -310,17 +310,30 @@ func getProxmoxResources(parentCtx context.Context, cluster *proxmox.Cluster, fi
 	return resources, nil
 }
 
-func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config proxmox.VirtualMachineOption) (bool, error) {
+// runTask starts a Proxmox task with start, which gets a 10 seconds timeout,
+// and waits for its completion.
+func runTask(parentCtx context.Context, start func(ctx context.Context) (*proxmox.Task, error)) (bool, error) {
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	task, err := vm.Config(ctx, config)
+	task, err := start(ctx)
 
 	cancel()
 
 	if err != nil {
-		return false, fmt.Errorf("failed to set VM config: %w", err)
+		return false, err
 	}
 
 	return waitForProxmoxTaskCompletion(parentCtx, task)
+}
+
+func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config proxmox.VirtualMachineOption) (bool, error) {
+	return runTask(parentCtx, func(ctx context.Context) (*proxmox.Task, error) {
+		task, err := vm.Config(ctx, config)
+		if err != nil {
+			return nil, fmt.Errorf("failed to set VM config: %w", err)
+		}
+
+		return task, nil
+	})
 }
 
 func getProxmoxStorage(parentCtx context.Context, node *proxmox.Node, storage string) (*proxmox.Storage, error) {
