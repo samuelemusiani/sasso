@@ -93,6 +93,8 @@ func (s *ShorewallFirewall) ApplyRules(rules []Rule) error {
 		return fmt.Errorf("failed to get current shorewall rules: %w", err)
 	}
 
+	metrics.SetHost("firewall_rule", len(currentRules))
+
 	var rulesToAdd, rulesToRemove []goshorewall.Rule
 
 	for _, wr := range wantedRules {

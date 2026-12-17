@@ -100,6 +100,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			continue
 		}
 
+		metrics.SetHost("peer", len(state.Peers))
+
 		var mismatches []error
 
 		if state.PublicKey != wanted.Interface.PublicKey {
