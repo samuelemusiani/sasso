@@ -81,6 +81,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("peers", metrics.StageFetch)
+
 			continue
 		}
 
@@ -91,6 +93,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to get current wireguard interface state", "error", err)
 
 			failed = true
+
+			metrics.Error("peers", metrics.StageApply)
 
 			continue
 		}
@@ -114,6 +118,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("peers", stageInterface)
+
 			continue
 		}
 
@@ -122,6 +128,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to apply wireguard peers", "error", err)
 
 			failed = true
+
+			metrics.Error("peers", metrics.StageApply)
 		} else {
 			metrics.Success("peers")
 		}
@@ -133,6 +141,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to fetch nets from main server", "error", err)
 
 			failed = true
+
+			metrics.Error("firewall", metrics.StageFetch)
 
 			continue
 		}
@@ -154,6 +164,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to apply nets to firewall", "error", err)
 
 			failed = true
+
+			metrics.Error("firewall", metrics.StageApply)
 		} else {
 			metrics.Success("firewall")
 		}
