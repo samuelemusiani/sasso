@@ -109,8 +109,6 @@ func Worker(ctx context.Context) {
 			logger.Debug("Checking for new notifications to send")
 		}
 
-		notificationsCounter()
-
 		now := time.Now()
 
 		sendNotifications()
@@ -131,6 +129,8 @@ func sendNotifications() {
 
 		return
 	}
+
+	notificationsPending.Set(float64(len(ntfs)))
 
 	for _, n := range ntfs {
 		tmpN := notification{
