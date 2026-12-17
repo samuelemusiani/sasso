@@ -5,6 +5,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	"github.com/go-chi/chi/v5/middleware"
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
@@ -27,21 +28,30 @@ var (
 	)
 )
 
-func prometheusHandler(path string) func(next http.Handler) http.Handler {
-	return func(next http.Handler) http.Handler {
-		fn := func(w http.ResponseWriter, r *http.Request) {
-			ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
-			now := time.Now()
+// prometheusHandler labels each request with the pattern of the route that
+// served it, e.g. /api/vm/{vmid}/start, so the number of labels stays bounded.
+// Requests no route matched get the pattern of their mount point, e.g. /api/*,
+// or "unmatched" if they were answered before any routing (heartbeat) or
+// matched no mount point.
+func prometheusHandler(next http.Handler) http.Handler {
+	fn := func(w http.ResponseWriter, r *http.Request) {
+		ww := middleware.NewWrapResponseWriter(w, r.ProtoMajor)
+		rctx := chi.RouteContext(r.Context())
+		now := time.Now()
 
-			defer func() {
-				ls := []string{r.Method, strconv.Itoa(ww.Status()), path}
-				httpRequestsTotal.WithLabelValues(ls...).Inc()
-				requestDuration.WithLabelValues(ls...).Observe(time.Since(now).Seconds())
-			}()
+		defer func() {
+			path := rctx.RoutePattern()
+			if path == "" {
+				path = "unmatched"
+			}
 
-			next.ServeHTTP(ww, r)
-		}
+			ls := []string{r.Method, strconv.Itoa(ww.Status()), path}
+			httpRequestsTotal.WithLabelValues(ls...).Inc()
+			requestDuration.WithLabelValues(ls...).Observe(time.Since(now).Seconds())
+		}()
 
-		return http.HandlerFunc(fn)
+		next.ServeHTTP(ww, r)
 	}
+
+	return http.HandlerFunc(fn)
 }
