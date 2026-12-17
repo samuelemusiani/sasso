@@ -6,6 +6,7 @@ import (
 	"slices"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
 	"samuelemusiani/sasso/server/db"
 )
 
@@ -120,21 +121,21 @@ func objectCountHelper() {
 	if err != nil {
 		logger.Error("failed to count VMs in DB", "error", err)
 	} else {
-		setStatusCounts("vms", vmsCount, AllVMStates)
+		setStatusCounts(vmsGauge, vmsCount, AllVMStates)
 	}
 
 	interfacesCount, err := db.CountInterfacesWithStates()
 	if err != nil {
 		logger.Error("failed to count interfaces in DB", "error", err)
 	} else {
-		setStatusCounts("interfaces", interfacesCount, AllInterfaceStates)
+		setStatusCounts(interfacesGauge, interfacesCount, AllInterfaceStates)
 	}
 
 	netsCount, err := db.CountNetsWithStates()
 	if err != nil {
 		logger.Error("failed to count VNets in DB", "error", err)
 	} else {
-		setStatusCounts("vnets", netsCount, AllNetStates)
+		setStatusCounts(vnetsGauge, netsCount, AllNetStates)
 	}
 
 	countPortFowards, err := db.CountPortForwardsWithStates()
@@ -152,22 +153,21 @@ func objectCountHelper() {
 			}
 		}
 
-		objectCountSet("port_forwards", "approved", approvedCount)
-		objectCountSet("port_forwards", "not_approved", notApprovedCount)
+		portForwardsGauge.WithLabelValues("approved").Set(float64(approvedCount))
+		portForwardsGauge.WithLabelValues("not_approved").Set(float64(notApprovedCount))
 	}
 }
 
-// setStatusCounts sets the object count metrics of kind. The DB does not
-// report statuses with no objects, so every status in all missing from counts
-// is set to 0.
-func setStatusCounts[S ~string](kind string, counts []db.StatusCount, all []S) {
+// setStatusCounts sets g to counts. The DB does not report statuses with no
+// objects, so every status in all missing from counts is set to 0.
+func setStatusCounts[S ~string](g *prometheus.GaugeVec, counts []db.StatusCount, all []S) {
 	for _, c := range counts {
-		objectCountSet(kind, c.Status, c.Count)
+		g.WithLabelValues(c.Status).Set(float64(c.Count))
 	}
 
 	for _, status := range all {
 		if !slices.ContainsFunc(counts, func(c db.StatusCount) bool { return c.Status == string(status) }) {
-			objectCountSet(kind, string(status), 0)
+			g.WithLabelValues(string(status)).Set(0)
 		}
 	}
 }

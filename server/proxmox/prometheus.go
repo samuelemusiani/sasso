@@ -30,11 +30,29 @@ var (
 			Help: "Unix time at which the last complete Proxmox worker cycle finished.",
 		})
 
-	objectCount = promauto.NewGaugeVec(
+	vmsGauge = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
-			Name: "sasso_object",
-			Help: "Number of objects in the system.",
-		}, []string{"object", "status"})
+			Name: "sasso_vms",
+			Help: "Number of VMs by status.",
+		}, []string{"status"})
+
+	interfacesGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_interfaces",
+			Help: "Number of VM interfaces by status.",
+		}, []string{"status"})
+
+	vnetsGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_vnets",
+			Help: "Number of VNets by status.",
+		}, []string{"status"})
+
+	portForwardsGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_port_forwards",
+			Help: "Number of port forwards by approval status.",
+		}, []string{"status"})
 )
 
 func workerStepDurationObserve(step string, f func()) {
@@ -45,8 +63,4 @@ func workerStepDurationObserve(step string, f func()) {
 	}()
 
 	f()
-}
-
-func objectCountSet(object, status string, count int64) {
-	objectCount.WithLabelValues(object, status).Set(float64(count))
 }
