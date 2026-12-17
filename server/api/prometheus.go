@@ -11,21 +11,12 @@ import (
 	"github.com/prometheus/client_golang/prometheus/promauto"
 )
 
-var (
-	httpRequestsTotal = promauto.NewCounterVec(
-		prometheus.CounterOpts{
-			Name: "sasso_http_requests_total",
-			Help: "Total number of HTTP requests.",
-		}, []string{"method", "code", "path"},
-	)
-
-	requestDuration = promauto.NewHistogramVec(
-		prometheus.HistogramOpts{
-			Name:    "sasso_http_request_duration_seconds",
-			Help:    "Histogram of latencies for HTTP requests.",
-			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
-		}, []string{"method", "code", "path"},
-	)
+var requestDuration = promauto.NewHistogramVec(
+	prometheus.HistogramOpts{
+		Name:    "sasso_http_request_duration_seconds",
+		Help:    "Histogram of latencies for HTTP requests.",
+		Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
+	}, []string{"method", "code", "path"},
 )
 
 // prometheusHandler labels each request with the pattern of the route that
@@ -44,10 +35,7 @@ func prometheusHandler(next http.Handler) http.Handler {
 			if path == "" {
 				path = "unmatched"
 			}
-
-			ls := []string{r.Method, strconv.Itoa(ww.Status()), path}
-			httpRequestsTotal.WithLabelValues(ls...).Inc()
-			requestDuration.WithLabelValues(ls...).Observe(time.Since(now).Seconds())
+			requestDuration.WithLabelValues(r.Method, strconv.Itoa(ww.Status()), path).Observe(time.Since(now).Seconds())
 		}()
 
 		next.ServeHTTP(ww, r)
