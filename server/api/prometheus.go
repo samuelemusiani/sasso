@@ -35,7 +35,13 @@ func prometheusHandler(next http.Handler) http.Handler {
 			if path == "" {
 				path = "unmatched"
 			}
-			requestDuration.WithLabelValues(r.Method, strconv.Itoa(ww.Status()), path).Observe(time.Since(now).Seconds())
+
+			code := ww.Status()
+			if code == 0 {
+				code = http.StatusOK
+			}
+
+			requestDuration.WithLabelValues(r.Method, strconv.Itoa(code), path).Observe(time.Since(now).Seconds())
 		}()
 
 		next.ServeHTTP(ww, r)
