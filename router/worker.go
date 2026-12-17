@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"samuelemusiani/sasso/internal"
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/router/config"
 	"samuelemusiani/sasso/router/fw"
 	"samuelemusiani/sasso/router/gateway"
@@ -90,6 +91,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 				logger.Error("failed to apply nets to gateway", "error", err)
 
 				failed = true
+			} else {
+				metrics.Success("nets")
 			}
 		}
 
@@ -106,6 +109,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 				logger.Error("failed to apply port forwards to firewall", "error", err)
 
 				failed = true
+			} else {
+				metrics.Success("port_forwards")
 			}
 		}
 	}

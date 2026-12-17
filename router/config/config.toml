@@ -34,3 +34,9 @@ base_path = "/etc/shorewall"
 # will cause issues. If this value is changed, make sure to clean up existing
 # rules in shorewall configuration by hand.
 id = "a973781f-bd3b-4cbd-913e-7374a3c2c01b"
+
+[metrics]
+# Address and port to serve the Prometheus metrics on (/metrics), ex.
+# "10.0.0.2:9101". Empty disables it. The router is public-facing: bind it to a
+# management address only.
+bind = ""
