@@ -24,6 +24,12 @@ var (
 			Buckets: workerDurationBuckets,
 		})
 
+	workerLastCycle = promauto.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "sasso_worker_last_cycle_timestamp_seconds",
+			Help: "Unix time at which the last complete Proxmox worker cycle finished.",
+		})
+
 	objectCount = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "sasso_object",

@@ -92,6 +92,7 @@ func Worker(ctx context.Context) {
 
 		elapsed = time.Since(now)
 		workerCycleDuration.Observe(elapsed.Seconds())
+		workerLastCycle.SetToCurrentTime()
 	}
 }
 
