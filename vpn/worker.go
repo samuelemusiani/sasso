@@ -87,6 +87,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 		}
 
 		peers := validWireguardPeers(logger, wanted.Peers)
+		metrics.SetInvalid("peer", len(wanted.Peers)-len(peers))
 
 		state, err := dev.State()
 		if err != nil {
@@ -147,6 +148,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			continue
 		}
 
+		fetchedNets := len(nets)
+
 		// The server allocates the addresses when a net is created, so they
 		// should never be empty. A net without them cannot get a rule.
 		nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
@@ -158,6 +161,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			return false
 		})
+		metrics.SetInvalid("net", fetchedNets-len(nets))
 
 		err = applyNetsToFirewall(firewall, peers, nets)
 		if err != nil {
