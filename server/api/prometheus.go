@@ -16,7 +16,7 @@ var requestDuration = promauto.NewHistogramVec(
 		Name:    "sasso_http_request_duration_seconds",
 		Help:    "Histogram of latencies for HTTP requests.",
 		Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
-	}, []string{"method", "code", "path"},
+	}, []string{"method", "code", "route"},
 )
 
 // prometheusHandler labels each request with the pattern of the route that
