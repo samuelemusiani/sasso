@@ -216,16 +216,22 @@ func TestEndpointVersion(parentCtx context.Context) {
 
 			wasError = true
 			isProxmoxReachable = false
+
+			proxmoxReachable.Set(0)
 		case first:
 			logger.Info("proxmox version", "version", version.Version)
 
 			first = false
 			isProxmoxReachable = true
+
+			proxmoxReachable.Set(1)
 		case wasError:
 			logger.Info("proxmox version endpoint is back online", "version", version.Version)
 
 			wasError = false
 			isProxmoxReachable = true
+
+			proxmoxReachable.Set(1)
 		}
 
 		select {

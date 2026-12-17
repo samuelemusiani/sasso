@@ -30,6 +30,12 @@ var (
 			Help: "Unix time at which the last complete Proxmox worker cycle finished.",
 		})
 
+	proxmoxReachable = promauto.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "sasso_proxmox_reachable",
+			Help: "Whether the last Proxmox version check succeeded (1) or failed (0).",
+		})
+
 	vmsGauge = promauto.NewGaugeVec(
 		prometheus.GaugeOpts{
 			Name: "sasso_vms",
