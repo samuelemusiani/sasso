@@ -41,7 +41,14 @@ func prometheusHandler(next http.Handler) http.Handler {
 				code = http.StatusOK
 			}
 
-			requestDuration.WithLabelValues(r.Method, strconv.Itoa(code), path).Observe(time.Since(now).Seconds())
+			method := r.Method
+			switch method {
+			case http.MethodGet, http.MethodHead, http.MethodPost, http.MethodPut, http.MethodPatch, http.MethodDelete, http.MethodOptions:
+			default:
+				method = "other"
+			}
+
+			requestDuration.WithLabelValues(method, strconv.Itoa(code), path).Observe(time.Since(now).Seconds())
 		}()
 
 		next.ServeHTTP(ww, r)
