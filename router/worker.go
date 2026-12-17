@@ -70,6 +70,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 		nets, err := internal.FetchNets(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
 			logger.Error("failed to get nets from main server", "error", err)
+			metrics.Error("nets", metrics.StageFetch)
 
 			failed = true
 		} else {
@@ -89,6 +90,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 			err = applyNetsToGateway(logger, gtw, nets)
 			if err != nil {
 				logger.Error("failed to apply nets to gateway", "error", err)
+				metrics.Error("nets", metrics.StageApply)
 
 				failed = true
 			} else {
@@ -101,12 +103,14 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 		portForwards, err := internal.FetchPortForwards(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
 			logger.Error("failed to get port forwards from main server", "error", err)
+			metrics.Error("port_forwards", metrics.StageFetch)
 
 			failed = true
 		} else {
 			err = applyPortForwardsToFirewall(logger, firewall, portForwards)
 			if err != nil {
 				logger.Error("failed to apply port forwards to firewall", "error", err)
+				metrics.Error("port_forwards", metrics.StageApply)
 
 				failed = true
 			} else {
