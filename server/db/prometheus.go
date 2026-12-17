@@ -50,27 +50,16 @@ func (p *ErrorMetricsPlugin) Initialize(db *gorm.DB) error {
 		gormErrors.WithLabelValues(errType).Add(0)
 	}
 
-	err := db.Callback().Create().After("gorm:create").Register("metrics:after_create", p.after)
-	if err != nil {
-		return err
-	}
+	cb := db.Callback()
 
-	err = db.Callback().Query().After("gorm:query").Register("metrics:after_query", p.after)
-	if err != nil {
-		return err
-	}
-
-	err = db.Callback().Update().After("gorm:update").Register("metrics:after_update", p.after)
-	if err != nil {
-		return err
-	}
-
-	err = db.Callback().Delete().After("gorm:delete").Register("metrics:after_delete", p.after)
-	if err != nil {
-		return err
-	}
-
-	return nil
+	return errors.Join(
+		cb.Create().After("*").Register("metrics:after_create", p.after),
+		cb.Query().After("*").Register("metrics:after_query", p.after),
+		cb.Update().After("*").Register("metrics:after_update", p.after),
+		cb.Delete().After("*").Register("metrics:after_delete", p.after),
+		cb.Row().After("*").Register("metrics:after_row", p.after),
+		cb.Raw().After("*").Register("metrics:after_raw", p.after),
+	)
 }
 
 func (*ErrorMetricsPlugin) after(db *gorm.DB) {
