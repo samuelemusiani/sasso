@@ -8,17 +8,17 @@ import (
 )
 
 var (
-	workerFunctionsDuration = promauto.NewHistogramVec(
+	workerStepDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "sasso_worker_cycle_duration_seconds",
-			Help:    "Histogram of latencies for worker cycles.",
+			Name:    "sasso_worker_step_duration_seconds",
+			Help:    "Duration of each step of the Proxmox worker cycle.",
 			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
-		}, []string{"function"})
+		}, []string{"step"})
 
 	workerCycleDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "sasso_worker_cycle_total_duration_seconds",
-			Help:    "Histogram of total latencies for worker cycles.",
+			Name:    "sasso_worker_cycle_duration_seconds",
+			Help:    "Duration of a complete Proxmox worker cycle.",
 			Buckets: prometheus.ExponentialBuckets(0.032, 2, 14),
 		})
 
@@ -29,11 +29,11 @@ var (
 		}, []string{"object", "status"})
 )
 
-func workerCycleDurationObserve(function string, f func()) {
+func workerStepDurationObserve(step string, f func()) {
 	now := time.Now()
 
 	defer func() {
-		workerFunctionsDuration.WithLabelValues(function).Observe(time.Since(now).Seconds())
+		workerStepDuration.WithLabelValues(step).Observe(time.Since(now).Seconds())
 	}()
 
 	f()

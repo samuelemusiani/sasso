@@ -61,15 +61,15 @@ func Worker(ctx context.Context) {
 			continue
 		}
 
-		workerCycleDurationObserve("create_vnets", func() { createVNets(ctx, cluster) })
-		workerCycleDurationObserve("delete_vnets", func() { deleteVNets(ctx, cluster) })
-		workerCycleDurationObserve("configure_vnets", func() { configureVNets(ctx, cluster) })
-		workerCycleDurationObserve("update_vnets", func() { updateVNets(ctx, cluster) })
+		workerStepDurationObserve("create_vnets", func() { createVNets(ctx, cluster) })
+		workerStepDurationObserve("delete_vnets", func() { deleteVNets(ctx, cluster) })
+		workerStepDurationObserve("configure_vnets", func() { configureVNets(ctx, cluster) })
+		workerStepDurationObserve("update_vnets", func() { updateVNets(ctx, cluster) })
 
-		workerCycleDurationObserve("create_vms", func() { createVMs(ctx, cluster) })
-		workerCycleDurationObserve("update_vms", func() { updateVMs(ctx, cluster) })
+		workerStepDurationObserve("create_vms", func() { createVMs(ctx, cluster) })
+		workerStepDurationObserve("update_vms", func() { updateVMs(ctx, cluster) })
 
-		workerCycleDurationObserve("lifetime_vms", func() { enforceVMLifetimes(ctx) })
+		workerStepDurationObserve("lifetime_vms", func() { enforceVMLifetimes(ctx) })
 
 		vmNodes, err := mapVMIDToProxmoxNodes(ctx, cluster)
 		if err != nil && !errors.Is(err, context.Canceled) {
@@ -78,17 +78,17 @@ func Worker(ctx context.Context) {
 			continue
 		}
 
-		workerCycleDurationObserve("delete_vms", func() { deleteVMs(ctx, vmNodes) })
-		workerCycleDurationObserve("configure_ssh_keys", func() { configureSSHKeys(ctx, vmNodes) })
-		workerCycleDurationObserve("configure_vms", func() { configureVMs(ctx, vmNodes) })
+		workerStepDurationObserve("delete_vms", func() { deleteVMs(ctx, vmNodes) })
+		workerStepDurationObserve("configure_ssh_keys", func() { configureSSHKeys(ctx, vmNodes) })
+		workerStepDurationObserve("configure_vms", func() { configureVMs(ctx, vmNodes) })
 
-		workerCycleDurationObserve("delete_interfaces", func() { deleteInterfaces(ctx, vmNodes) })
-		workerCycleDurationObserve("create_interfaces", func() { createInterfaces(ctx, vmNodes) })
-		workerCycleDurationObserve("configure_interfaces", func() { configureInterfaces(ctx, vmNodes) })
+		workerStepDurationObserve("delete_interfaces", func() { deleteInterfaces(ctx, vmNodes) })
+		workerStepDurationObserve("create_interfaces", func() { createInterfaces(ctx, vmNodes) })
+		workerStepDurationObserve("configure_interfaces", func() { configureInterfaces(ctx, vmNodes) })
 
-		workerCycleDurationObserve("delete_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeDelete, applyBackupDelete) })
-		workerCycleDurationObserve("restore_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeRestore, applyBackupRestore) })
-		workerCycleDurationObserve("create_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeCreate, applyBackupCreate) })
+		workerStepDurationObserve("delete_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeDelete, applyBackupDelete) })
+		workerStepDurationObserve("restore_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeRestore, applyBackupRestore) })
+		workerStepDurationObserve("create_backups", func() { processBackupRequests(ctx, vmNodes, BackupRequestTypeCreate, applyBackupCreate) })
 
 		elapsed = time.Since(now)
 		workerCycleDuration.Observe(elapsed.Seconds())
