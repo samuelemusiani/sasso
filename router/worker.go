@@ -77,6 +77,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 			// The server allocates the addresses when a net is created, so they
 			// should never be empty. A net without them cannot be configured, so
 			// it is skipped.
+			fetched := len(nets)
 			nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
 				if n.Subnet == "" || n.Gateway == "" {
 					logger.Error("net from main server has empty addresses, skipping it", "vnet", n.Name)
@@ -86,6 +87,7 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 
 				return false
 			})
+			metrics.SetInvalid("net", fetched-len(nets))
 
 			err = applyNetsToGateway(logger, gtw, nets)
 			if err != nil {
@@ -220,11 +222,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 // A rule that cannot be removed, added or verified does not stop the others:
 // the errors are returned joined at the end.
 func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, wantedRules []internal.PortForward) error {
-	currentRules, err := firewall.PortForwardRules()
-	if err != nil {
-		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
-	}
-
+	fetched := len(wantedRules)
 	wantedRules = slices.DeleteFunc(slices.Clone(wantedRules), func(pf internal.PortForward) bool {
 		ip, err := netip.ParseAddr(pf.DestIP)
 		if err != nil || !ip.Is4() {
@@ -235,6 +233,12 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		return false
 	})
+	metrics.SetInvalid("port_forward", fetched-len(wantedRules))
+
+	currentRules, err := firewall.PortForwardRules()
+	if err != nil {
+		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
+	}
 
 	formatRule := func(r fw.Rule) string {
 		return fmt.Sprintf("%d-%s-%d", r.OutPort, r.DestIP, r.DestPort)
