@@ -151,6 +151,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		}
 
 		logger.Info("Removed interface from gateway", "name", iface.FirewallInterfaceName)
+		metrics.Change("interface", metrics.ActionRemove)
 	}
 
 	// create interfaces present in nets slice but not in gateway
@@ -165,6 +166,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		}
 
 		logger.Info("Created new interface on gateway", "name", n.Name)
+		metrics.Change("interface", metrics.ActionAdd)
 	}
 
 	// verify interfaces that are present in both slices
@@ -205,6 +207,8 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		if err != nil {
 			return fmt.Errorf("failed to create new interface on gateway: %w", err)
 		}
+
+		metrics.Change("interface", metrics.ActionFix)
 	}
 
 	return nil
@@ -262,7 +266,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to remove port forward rule from firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to remove port forward rule from firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionRemove)
 	}
 
 	// Create port forwards present in pfs slice but not in firewall
@@ -281,7 +289,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionAdd)
 	}
 
 	// Verify port forwards that are present in both slices
@@ -323,7 +335,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionFix)
 	}
 
 	return errors.Join(errs...)
