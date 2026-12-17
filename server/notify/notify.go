@@ -97,6 +97,12 @@ func Worker(ctx context.Context) {
 
 	logger.Info("Notification worker started")
 
+	for _, channel := range []string{"email", "telegram"} {
+		for _, result := range []string{"success", "failure"} {
+			notificationDeliveries.WithLabelValues(channel, result).Add(0)
+		}
+	}
+
 	timeToWait := time.Second * 30
 
 	for {
@@ -172,17 +178,29 @@ func sendNotifications() {
 		}
 
 		if n.Email {
+			result := "success"
+
 			err := sendEmail(&tmpN)
 			if err != nil {
+				result = "failure"
+
 				logger.Error("Failed to send notification email", "userID", n.UserID, "error", err)
 			}
+
+			notificationDeliveries.WithLabelValues("email", result).Inc()
 		}
 
 		if n.Telegram {
+			result := "success"
+
 			err = sendTelegram(&tmpN)
 			if err != nil {
+				result = "failure"
+
 				logger.Error("Failed to send notification telegram", "userID", n.UserID, "error", err)
 			}
+
+			notificationDeliveries.WithLabelValues("telegram", result).Inc()
 		}
 
 		err = db.SetNotificationAsSent(n.ID)
@@ -303,16 +321,18 @@ func sendSingleTelegram(n *notification) error {
 		return err
 	}
 
+	var errs []error
+
 	for _, bot := range bots {
 		err := sendTelegramMessage(&bot, n.Body)
 		if err != nil {
-			logger.Error("Failed to send telegram message", "userID", n.UserID, "botID", bot.ID, "error", err)
+			errs = append(errs, fmt.Errorf("bot %d: %w", bot.ID, err))
 		}
 
 		time.Sleep(150 * time.Millisecond)
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func sendTelegramMessage(bot *db.TelegramBot, text string) (err error) {
@@ -375,16 +395,18 @@ func sendBulkTelegram(n *notification) error {
 		return err
 	}
 
+	var errs []error
+
 	for _, user := range users {
 		n.UserID = user
 
 		err := sendSingleTelegram(n)
 		if err != nil {
-			logger.Error("Failed to send telegram message to user", "userID", user, "error", err)
+			errs = append(errs, fmt.Errorf("user %d: %w", user, err))
 		}
 	}
 
-	return nil
+	return errors.Join(errs...)
 }
 
 func SendPortForwardNotificationToGroup(groupID uint, pf db.PortForward) error {
