@@ -8,18 +8,20 @@ import (
 )
 
 var (
+	workerDurationBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
+
 	workerStepDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "sasso_worker_step_duration_seconds",
 			Help:    "Duration of each step of the Proxmox worker cycle.",
-			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
+			Buckets: workerDurationBuckets,
 		}, []string{"step"})
 
 	workerCycleDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "sasso_worker_cycle_duration_seconds",
 			Help:    "Duration of a complete Proxmox worker cycle.",
-			Buckets: prometheus.ExponentialBuckets(0.032, 2, 14),
+			Buckets: workerDurationBuckets,
 		})
 
 	objectCount = promauto.NewGaugeVec(
