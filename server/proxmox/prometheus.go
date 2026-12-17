@@ -1,27 +1,30 @@
 package proxmox
 
 import (
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 var (
-	workerDurationBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
+	durationBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
 
 	workerStepDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
 			Name:    "sasso_worker_step_duration_seconds",
 			Help:    "Duration of each step of the Proxmox worker cycle.",
-			Buckets: workerDurationBuckets,
+			Buckets: durationBuckets,
 		}, []string{"step"})
 
 	workerCycleDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
 			Name:    "sasso_worker_cycle_duration_seconds",
 			Help:    "Duration of a complete Proxmox worker cycle.",
-			Buckets: workerDurationBuckets,
+			Buckets: durationBuckets,
 		})
 
 	workerLastCycle = promauto.NewGauge(
@@ -29,6 +32,13 @@ var (
 			Name: "sasso_worker_last_cycle_timestamp_seconds",
 			Help: "Unix time at which the last complete Proxmox worker cycle finished.",
 		})
+
+	proxmoxRequestDuration = promauto.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "sasso_proxmox_api_request_duration_seconds",
+			Help:    "Duration of Proxmox API requests by HTTP method and status code, or code error when no response was received.",
+			Buckets: durationBuckets,
+		}, []string{"method", "code"})
 
 	proxmoxReachable = promauto.NewGauge(
 		prometheus.GaugeOpts{
@@ -69,4 +79,20 @@ func workerStepDurationObserve(step string, f func()) {
 	}()
 
 	f()
+}
+
+func instrumentTransport(next http.RoundTripper) http.RoundTripper {
+	return promhttp.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		now := time.Now()
+		resp, err := next.RoundTrip(r)
+
+		code := "error"
+		if err == nil {
+			code = strconv.Itoa(resp.StatusCode)
+		}
+
+		proxmoxRequestDuration.WithLabelValues(r.Method, code).Observe(time.Since(now).Seconds())
+
+		return resp, err
+	})
 }
