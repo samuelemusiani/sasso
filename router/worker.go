@@ -131,6 +131,8 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		return fmt.Errorf("failed to get all interfaces from gateway: %w", err)
 	}
 
+	metrics.SetHost("interface", len(gtwInterfaces))
+
 	netsMap := make(map[uint32]internal.Net)
 	for _, n := range nets {
 		netsMap[n.Tag] = n
@@ -239,6 +241,8 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 	if err != nil {
 		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
 	}
+
+	metrics.SetHost("port_forward", len(currentRules))
 
 	formatRule := func(r fw.Rule) string {
 		return fmt.Sprintf("%d-%s-%d", r.OutPort, r.DestIP, r.DestPort)
