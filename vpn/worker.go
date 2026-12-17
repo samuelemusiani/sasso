@@ -241,6 +241,7 @@ func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, current map[str
 		}
 
 		logger.Info("removed wireguard peer", "public_key", publicKey)
+		metrics.Change("peer", metrics.ActionRemove)
 	}
 
 	for _, p := range peers {
@@ -257,6 +258,12 @@ func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, current map[str
 		}
 
 		logger.Info("set wireguard peer", "peer_id", p.ID, "public_key", p.PublicKey, "ip", p.IP)
+
+		if ok {
+			metrics.Change("peer", metrics.ActionFix)
+		} else {
+			metrics.Change("peer", metrics.ActionAdd)
+		}
 	}
 
 	return errors.Join(errs...)
