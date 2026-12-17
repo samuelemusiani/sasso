@@ -28,8 +28,8 @@ var (
 
 	gormErrors = promauto.NewCounterVec(
 		prometheus.CounterOpts{
-			Name: "gorm_errors_total",
-			Help: "Total number of GORM errors",
+			Name: "sasso_db_errors_total",
+			Help: "Total number of database errors.",
 		},
 		[]string{"error_type"},
 	)
