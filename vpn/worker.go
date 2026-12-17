@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"samuelemusiani/sasso/internal"
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/vpn/config"
 	"samuelemusiani/sasso/vpn/fw"
 	"samuelemusiani/sasso/vpn/wg"
 )
+
+const stageInterface = "interface"
 
 func checkConfig(serverConfig config.Server) error {
 	if serverConfig.Endpoint == "" {
@@ -119,6 +122,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to apply wireguard peers", "error", err)
 
 			failed = true
+		} else {
+			metrics.Success("peers")
 		}
 
 		// ----- nets -----
@@ -149,6 +154,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to apply nets to firewall", "error", err)
 
 			failed = true
+		} else {
+			metrics.Success("firewall")
 		}
 	}
 }
