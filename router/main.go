@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/pkg/cli"
 	"samuelemusiani/sasso/router/config"
 	"samuelemusiani/sasso/router/fw"
@@ -117,12 +119,36 @@ func main() {
 		os.Exit(1)
 	}
 
+	metrics.Init(
+		[]string{"nets", "port_forwards"},
+		[]string{metrics.StageFetch, metrics.StageApply},
+		[]string{"interface", "port_forward"},
+	)
+
+	var metricsListener net.Listener
+	if c.Metrics.Bind != "" {
+		metricsListener, err = net.Listen("tcp", c.Metrics.Bind)
+		if err != nil {
+			slog.Error("Failed to listen for metrics", "bind", c.Metrics.Bind, "error", err)
+			os.Exit(1)
+		}
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer cancel()
 
 	workerLogger := slog.With("module", "worker")
 
 	var wg sync.WaitGroup
+	if metricsListener != nil {
+		wg.Go(func() {
+			err := metrics.Serve(ctx, metricsListener)
+			if err != nil {
+				slog.Error("Failed to serve metrics", "error", err)
+			}
+		})
+	}
+
 	wg.Go(func() { worker(ctx, workerLogger, c.Server, gtw, firewall) })
 
 	<-ctx.Done()

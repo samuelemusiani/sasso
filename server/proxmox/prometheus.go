@@ -1,44 +1,98 @@
 package proxmox
 
 import (
+	"net/http"
+	"strconv"
 	"time"
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/promauto"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
 )
 
 var (
-	workerFunctionsDuration = promauto.NewHistogramVec(
+	durationBuckets = []float64{0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10, 30, 60, 120, 300, 600}
+
+	workerStepDuration = promauto.NewHistogramVec(
 		prometheus.HistogramOpts{
-			Name:    "sasso_worker_cycle_duration_seconds",
-			Help:    "Histogram of latencies for worker cycles.",
-			Buckets: prometheus.ExponentialBuckets(0.001, 2, 15),
-		}, []string{"function"})
+			Name:    "sasso_worker_step_duration_seconds",
+			Help:    "Duration of each step of the Proxmox worker cycle.",
+			Buckets: durationBuckets,
+		}, []string{"step"})
 
 	workerCycleDuration = promauto.NewHistogram(
 		prometheus.HistogramOpts{
-			Name:    "sasso_worker_cycle_total_duration_seconds",
-			Help:    "Histogram of total latencies for worker cycles.",
-			Buckets: prometheus.ExponentialBuckets(0.032, 2, 14),
+			Name:    "sasso_worker_cycle_duration_seconds",
+			Help:    "Duration of a complete Proxmox worker cycle.",
+			Buckets: durationBuckets,
 		})
 
-	objectCount = promauto.NewGaugeVec(
+	workerLastCycle = promauto.NewGauge(
 		prometheus.GaugeOpts{
-			Name: "sasso_object",
-			Help: "Number of objects in the system.",
-		}, []string{"object", "status"})
+			Name: "sasso_worker_last_cycle_timestamp_seconds",
+			Help: "Unix time at which the last complete Proxmox worker cycle finished.",
+		})
+
+	proxmoxRequestDuration = promauto.NewHistogramVec(
+		prometheus.HistogramOpts{
+			Name:    "sasso_proxmox_api_request_duration_seconds",
+			Help:    "Duration of Proxmox API requests by HTTP method and status code, or code error when no response was received.",
+			Buckets: durationBuckets,
+		}, []string{"method", "code"})
+
+	proxmoxReachable = promauto.NewGauge(
+		prometheus.GaugeOpts{
+			Name: "sasso_proxmox_reachable",
+			Help: "Whether the last Proxmox version check succeeded (1) or failed (0).",
+		})
+
+	vmsGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_vms",
+			Help: "Number of VMs by status.",
+		}, []string{"status"})
+
+	interfacesGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_interfaces",
+			Help: "Number of VM interfaces by status.",
+		}, []string{"status"})
+
+	vnetsGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_vnets",
+			Help: "Number of VNets by status.",
+		}, []string{"status"})
+
+	portForwardsGauge = promauto.NewGaugeVec(
+		prometheus.GaugeOpts{
+			Name: "sasso_port_forwards",
+			Help: "Number of port forwards by approval status.",
+		}, []string{"status"})
 )
 
-func workerCycleDurationObserve(function string, f func()) {
+func workerStepDurationObserve(step string, f func()) {
 	now := time.Now()
 
 	defer func() {
-		workerFunctionsDuration.WithLabelValues(function).Observe(time.Since(now).Seconds())
+		workerStepDuration.WithLabelValues(step).Observe(time.Since(now).Seconds())
 	}()
 
 	f()
 }
 
-func objectCountSet(object, status string, count int64) {
-	objectCount.WithLabelValues(object, status).Set(float64(count))
+func instrumentTransport(next http.RoundTripper) http.RoundTripper {
+	return promhttp.RoundTripperFunc(func(r *http.Request) (*http.Response, error) {
+		now := time.Now()
+		resp, err := next.RoundTrip(r)
+
+		code := "error"
+		if err == nil {
+			code = strconv.Itoa(resp.StatusCode)
+		}
+
+		proxmoxRequestDuration.WithLabelValues(r.Method, code).Observe(time.Since(now).Seconds())
+
+		return resp, err
+	})
 }

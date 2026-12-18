@@ -87,12 +87,14 @@ func Init(proxmoxLogger *slog.Logger, c config.Proxmox) error {
 		proxmoxURL += "api2/json"
 	}
 
+	// go-proxmox's TermWebSocket and VNCWebSocket assert an *http.Transport
+	// and panic with this one.
 	httpClient := http.Client{
-		Transport: &http.Transport{
+		Transport: instrumentTransport(&http.Transport{
 			TLSClientConfig: &tls.Config{
 				InsecureSkipVerify: c.InsecureSkipVerify,
 			},
-		},
+		}),
 	}
 
 	client = proxmox.NewClient(proxmoxURL,
@@ -216,16 +218,22 @@ func TestEndpointVersion(parentCtx context.Context) {
 
 			wasError = true
 			isProxmoxReachable = false
+
+			proxmoxReachable.Set(0)
 		case first:
 			logger.Info("proxmox version", "version", version.Version)
 
 			first = false
 			isProxmoxReachable = true
+
+			proxmoxReachable.Set(1)
 		case wasError:
 			logger.Info("proxmox version endpoint is back online", "version", version.Version)
 
 			wasError = false
 			isProxmoxReachable = true
+
+			proxmoxReachable.Set(1)
 		}
 
 		select {

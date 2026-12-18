@@ -6,6 +6,7 @@ type Config struct {
 	Server   Server   `toml:"server"`
 	Gateway  Gateway  `toml:"gateway"`  // DONE
 	Firewall Firewall `toml:"firewall"` // DONE
+	Metrics  Metrics  `toml:"metrics"`
 }
 
 type Server struct {
@@ -35,6 +36,10 @@ type ShorewallFirewallConfig struct {
 	PublicIP     string `toml:"public_ip"`
 	BasePath     string `toml:"base_path"`
 	ID           string `toml:"id"`
+}
+
+type Metrics struct {
+	Bind string `toml:"bind"`
 }
 
 var config Config

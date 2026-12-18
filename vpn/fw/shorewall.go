@@ -6,6 +6,7 @@ import (
 	"slices"
 
 	goshorewall "github.com/samuelemusiani/go-shorewall"
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/vpn/config"
 )
 
@@ -92,6 +93,8 @@ func (s *ShorewallFirewall) ApplyRules(rules []Rule) error {
 		return fmt.Errorf("failed to get current shorewall rules: %w", err)
 	}
 
+	metrics.SetHost("firewall_rule", len(currentRules))
+
 	var rulesToAdd, rulesToRemove []goshorewall.Rule
 
 	for _, wr := range wantedRules {
@@ -114,12 +117,16 @@ func (s *ShorewallFirewall) ApplyRules(rules []Rule) error {
 		if err := s.app.AddRule(r); err != nil {
 			return fmt.Errorf("failed to add shorewall rule: %w", err)
 		}
+
+		metrics.Change("firewall_rule", metrics.ActionAdd)
 	}
 
 	for _, r := range rulesToRemove {
 		if err := s.app.RemoveRule(r); err != nil {
 			return fmt.Errorf("failed to remove shorewall rule: %w", err)
 		}
+
+		metrics.Change("firewall_rule", metrics.ActionRemove)
 	}
 
 	if len(rulesToAdd) > 0 || len(rulesToRemove) > 0 {

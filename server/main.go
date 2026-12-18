@@ -33,7 +33,7 @@ var (
 	branch  = "develop"
 )
 
-func main() { //nolint:maintidx
+func main() {
 	clip := cli.NewCli("sasso-server", true, "Path to configuration file (ex. /etc/sasso.yaml)")
 	clip.AddCommand("--version", "-v", false, "Print version of binary")
 	clip.AddCommand("--change-admin-password", "", true, "Change admin password")
@@ -77,23 +77,7 @@ func main() { //nolint:maintidx
 
 	configPath = clip.Argument()
 
-	slog.SetLogLoggerLevel(slog.LevelDebug)
-
-	lLevel, ok := os.LookupEnv("LOG_LEVEL")
-	if ok {
-		switch lLevel {
-		case "DEBUG":
-			slog.SetLogLoggerLevel(slog.LevelDebug)
-		case "INFO":
-			slog.SetLogLoggerLevel(slog.LevelInfo)
-		case "WARN":
-			slog.SetLogLoggerLevel(slog.LevelWarn)
-		case "ERROR":
-			slog.SetLogLoggerLevel(slog.LevelError)
-		default:
-			slog.Warn("Invalid LOG_LEVEL value, using default debug", "value", lLevel)
-		}
-	}
+	setLogLevelFromEnv()
 
 	slog.Debug("Parsing config file", "path", configPath)
 
@@ -106,21 +90,9 @@ func main() { //nolint:maintidx
 	c := config.Get()
 	// slog.Debug("Config file parsed successfully", "config", c)
 
-	if c.Secrets.Key == "" && c.Secrets.Path == "" {
-		slog.Error("No secrets key provided in config file or file path")
-		slog.Error("Please provide a secrets key in the config file or a path to a file containing the key")
-		os.Exit(1)
-	}
-
-	secretKey, err := getSecretKey(c)
+	realKey, err := loadSecretKey(c)
 	if err != nil {
-		slog.Error("Failed to get secrets key", "error", err)
-		os.Exit(1)
-	}
-
-	realKey, err := base64.StdEncoding.DecodeString(secretKey)
-	if err != nil {
-		slog.Error("Failed to decode secrets key", "error", err)
+		slog.Error("Failed to load secrets key", "error", err)
 		os.Exit(1)
 	}
 
@@ -252,6 +224,46 @@ func main() { //nolint:maintidx
 	}
 
 	slog.Info("Server shut down gracefully")
+}
+
+func setLogLevelFromEnv() {
+	slog.SetLogLoggerLevel(slog.LevelDebug)
+
+	lLevel, ok := os.LookupEnv("LOG_LEVEL")
+	if !ok {
+		return
+	}
+
+	switch lLevel {
+	case "DEBUG":
+		slog.SetLogLoggerLevel(slog.LevelDebug)
+	case "INFO":
+		slog.SetLogLoggerLevel(slog.LevelInfo)
+	case "WARN":
+		slog.SetLogLoggerLevel(slog.LevelWarn)
+	case "ERROR":
+		slog.SetLogLoggerLevel(slog.LevelError)
+	default:
+		slog.Warn("Invalid LOG_LEVEL value, using default debug", "value", lLevel)
+	}
+}
+
+func loadSecretKey(c *config.Config) ([]byte, error) {
+	if c.Secrets.Key == "" && c.Secrets.Path == "" {
+		return nil, errors.New("no secrets key provided: set a key in the config file or a path to a file containing the key")
+	}
+
+	secretKey, err := getSecretKey(c)
+	if err != nil {
+		return nil, err
+	}
+
+	realKey, err := base64.StdEncoding.DecodeString(secretKey)
+	if err != nil {
+		return nil, fmt.Errorf("failed to decode secrets key: %w", err)
+	}
+
+	return realKey, nil
 }
 
 func getSecretKey(c *config.Config) (string, error) {

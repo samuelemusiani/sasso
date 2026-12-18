@@ -638,17 +638,11 @@ func changeVMStatusBypass(parentCtx context.Context, vmID uint64, action string)
 		return err
 	}
 
-	isSuccessful, err := waitForProxmoxTaskCompletion(parentCtx, task)
+	err = waitForProxmoxTaskCompletion(parentCtx, task)
 	if err != nil {
-		logger.Error(fmt.Sprintf("Failed to wait for Proxmox task completion when trying to %s VM", action), "vmID", vmID, "node", nodeName, "error", err)
+		logger.Error(fmt.Sprintf("Failed to %s VM in Proxmox", action), "vmID", vmID, "node", nodeName, "error", err)
 
 		return err
-	}
-
-	if !isSuccessful {
-		logger.Error("Proxmox task to start VM was not successful", "vmID", vmID, "node", nodeName)
-
-		return ErrTaskFailed
 	}
 
 	if err := db.UpdateVMStatus(vmID, string(vmStatus)); err != nil {

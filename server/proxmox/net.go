@@ -287,7 +287,6 @@ func DeleteNet(userID uint, netID uint) error {
 	return nil
 }
 
-//nolint:revive // vlanware is fine here, we're not considering it as a control flag.
 func UpdateNet(userID, vnetID uint, name string, vlanware bool) error {
 	net, err := db.GetNetByID(vnetID)
 	if err != nil {

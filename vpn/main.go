@@ -4,11 +4,13 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"os/signal"
 	"sync"
 	"syscall"
 
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/pkg/cli"
 	"samuelemusiani/sasso/vpn/config"
 	"samuelemusiani/sasso/vpn/fw"
@@ -107,12 +109,33 @@ func main() {
 		os.Exit(1)
 	}
 
+	metrics.Init([]string{"peers", "firewall"}, []string{metrics.StageFetch, metrics.StageApply, stageInterface}, []string{"peer", "firewall_rule"})
+
+	var metricsListener net.Listener
+
+	if c.Metrics.Bind != "" {
+		metricsListener, err = net.Listen("tcp", c.Metrics.Bind)
+		if err != nil {
+			slog.Error("Failed to listen for metrics", "bind", c.Metrics.Bind, "error", err)
+			os.Exit(1)
+		}
+	}
+
 	ctx, cancel := signal.NotifyContext(context.Background(), syscall.SIGTERM)
 	defer cancel()
 
 	workerLogger := slog.With("module", "worker")
 
 	var waitGroup sync.WaitGroup
+
+	if metricsListener != nil {
+		waitGroup.Go(func() {
+			if err := metrics.Serve(ctx, metricsListener); err != nil {
+				slog.Error("Metrics server failed", "error", err)
+			}
+		})
+	}
+
 	waitGroup.Go(func() {
 		worker(ctx, workerLogger, wgInterface, firewall, c.Server)
 	})

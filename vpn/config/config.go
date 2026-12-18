@@ -8,6 +8,7 @@ type Config struct {
 	Server    Server    `toml:"server"`
 	Wireguard Wireguard `toml:"wireguard"`
 	Firewall  Firewall  `toml:"firewall"`
+	Metrics   Metrics   `toml:"metrics"`
 }
 
 type Server struct {
@@ -29,6 +30,10 @@ type ShorewallFirewallConfig struct {
 	SassoZone string `toml:"sasso"`
 	BasePath  string `toml:"base_path"`
 	ID        string `toml:"id"`
+}
+
+type Metrics struct {
+	Bind string `toml:"bind"`
 }
 
 var config Config

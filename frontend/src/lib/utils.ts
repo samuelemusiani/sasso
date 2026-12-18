@@ -11,7 +11,6 @@ export function formatDate(dateStr: string): string {
 }
 
 export function isVMExpired(lifetime: string): boolean {
-  // TODO: Check with timezones
   return new Date(lifetime) < new Date()
 }
 

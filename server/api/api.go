@@ -69,7 +69,7 @@ type Config struct {
 	Wireguard      config.Wireguard
 }
 
-func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
+func Init(apiLogger *slog.Logger, c Config) error {
 	// Logger
 	logger = apiLogger
 
@@ -132,173 +132,23 @@ func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 		apiRouter.Use(middleware.Logger)
 	}
 
+	apiRouter.Use(prometheusHandler)
 	apiRouter.Use(middleware.Recoverer)
-	apiRouter.Use(prometheusHandler("/api"))
 	apiRouter.Use(middleware.Heartbeat("/api/ping"))
 
 	if c.PrivateServer.LogRequests {
 		privateRouter.Use(middleware.Logger)
 	}
 
+	privateRouter.Use(prometheusHandler)
 	privateRouter.Use(middleware.Recoverer)
-	privateRouter.Use(prometheusHandler("/internal"))
 	privateRouter.Use(middleware.Heartbeat("/internal/ping"))
 
 	tokenAuth = jwtauth.New("HS256", c.Key, nil)
 
-	// No auth routes
-	apiRouter.Group(func(r chi.Router) {
-		r.Get("/", routeRoot)
-		r.Post("/login", login)
-		r.Get("/login/realms", listRealms) // This is a duplicate of the admin route, but it's necessary for the login.
-	})
-
-	// Auth routes
-	apiRouter.Group(func(r chi.Router) {
-		r.Use(jwtauth.Verifier(tokenAuth))
-		r.Use(jwtauth.Authenticator(tokenAuth))
-
-		r.Get("/whoami", whoami)
-
-		r.Get("/vm", vms)
-		r.Get("/vm/templates", getVMTemplates)
-		r.Post("/vm", newVM)
-
-		// Group VM-specific endpoints with additional middleware
-		r.Route("/vm/{vmid}", func(r chi.Router) {
-			r.Use(validateVMOwnership())
-
-			r.Get("/", getVM)
-			r.Delete("/", deleteVM)
-
-			r.Post("/start", changeVMState("start"))
-			r.Post("/stop", changeVMState("stop"))
-			r.Post("/restart", changeVMState("restart"))
-
-			r.Get("/interface", getInterfacesForVM)
-			r.Post("/interface", addInterface)
-
-			r.Route("/interface/{ifaceid}", func(r chi.Router) {
-				// Add Interface-specific middleware here (e.g., Interface ownership validation)
-				r.Use(validateInterfaceOwnership())
-
-				r.Put("/", updateInterface)
-				r.Delete("/", deleteInterface)
-			})
-
-			r.Get("/backup", listBackups)
-			r.Post("/backup", createBackup)
-
-			r.Delete("/backup/{backupid}", deleteBackup)
-			r.Post("/backup/{backupid}/restore", restoreBackup)
-			r.Post("/backup/{backupid}/protect", protectBackup)
-
-			r.Get("/backup/request", listBackupRequests)
-			r.Get("/backup/request/{requestid}", getBackupRequest)
-
-			r.Patch("/lifetime", updateVMLifetime)
-			r.Patch("/resources", updateVMResources)
-		})
-
-		r.Post("/net", createNet)
-		r.Get("/net", listNets)
-		r.Put("/net/{id}", updateNet)
-		r.Delete("/net/{id}", deleteNet)
-
-		r.Get("/interfaces", getAllInterfaces)
-
-		r.Get("/ssh-keys", getSSHKeys)
-		r.Post("/ssh-keys", addSSHKey)
-		r.Delete("/ssh-keys/{id}", deleteSSHKey)
-
-		r.Get("/vpn/wireguard", getUserWireguardPeers)
-		r.Post("/vpn/wireguard", addWireguardPeer)
-		r.Delete("/vpn/wireguard/{id}", deleteWireguardPeer)
-
-		r.Get("/port-forwards/public-ip", func(w http.ResponseWriter, _ *http.Request) {
-			if err := json.NewEncoder(w).Encode(map[string]string{"public_ip": portForwards.PublicIP}); err != nil {
-				logger.Error("marshaling public IP", "err", err)
-				http.Error(w, "Internal Server Error", http.StatusInternalServerError)
-
-				return
-			}
-		})
-
-		r.Get("/port-forwards", listPortForwards)
-		r.Post("/port-forwards", addPortForward)
-		r.Delete("/port-forwards/{id}", deletePortForward)
-
-		r.Get("/resources", getUserResources)
-
-		r.Get("/notify/telegram", listTelegramBots)
-		r.Post("/notify/telegram", createTelegramBot)
-		r.Patch("/notify/telegram/{id}", enableDisableTelegramBot)
-		r.Delete("/notify/telegram/{id}", deleteTelegramBot)
-		r.Post("/notify/telegram/{id}/test", testTelegramBot)
-
-		r.Get("/groups", listUserGroups)
-		r.Post("/groups", createGroup)
-
-		// This route does not require group ownership, as it's used to accept invitations
-		r.Get("/groups/invites", listGroupInvitations)
-		r.Patch("/groups/invites/{inviteid}", manageInvitation)
-
-		r.Route("/groups/{groupid}", func(r chi.Router) {
-			r.Use(validateGroupOwnership())
-			r.Get("/", getGroup)
-			r.Put("/", updateGroup)
-			r.Delete("/", deleteGroup)
-
-			// Invitations
-
-			r.Get("/invites", getGroupPendingInvitations)
-			r.Post("/invites", inviteUserToGroup)
-			r.Delete("/invites/{inviteid}", revokeGroupInvitation)
-
-			// Members management
-			r.Get("/members", listGroupMembers)
-			r.Get("/members/me", getMyGroupMembership)
-			r.Delete("/members/me", leaveGroup)
-			r.Delete("/members/{userid}", removeUserFromGroup)
-
-			// Resources management
-			r.Get("/resources", getGroupResources)
-			r.Put("/resources", setGroupResources)
-		})
-
-		r.Post("/ip-check", checkIfIPInUse)
-
-		r.Get("/settings", getUserSettings)
-		r.Put("/settings", updateUserSettings)
-	})
-
-	// Admin Auth routes
-	apiRouter.Group(func(r chi.Router) {
-		r.Use(jwtauth.Verifier(tokenAuth))
-		r.Use(AdminAuthenticator())
-
-		r.Get("/admin/users", internalListUsers)
-		r.Get("/admin/users/{id}", getUser)
-
-		r.Get("/admin/groups", adminListGroups)
-		r.Get("/admin/groups/{id}", adminGetGroup)
-		r.Put("/admin/groups/{id}/resources", adminUpdateGroupResources)
-
-		r.Get("/admin/realms", listRealms)
-		r.Get("/admin/realms/{id}", getRealm)
-		r.Put("/admin/realms/{id}", updateRealm)
-		r.Delete("/admin/realms/{id}", deleteRealm)
-
-		r.Post("/admin/realms", addRealm)
-		r.Put("/admin/users/limits", updateUserLimits)
-
-		r.Get("/admin/ssh-keys/global", getGlobalSSHKeys)
-		r.Post("/admin/ssh-keys/global", addGlobalSSHKey)
-		r.Delete("/admin/ssh-keys/global/{id}", deleteGlobalSSHKey)
-
-		r.Get("/admin/port-forwards", listAllPortForwards)
-		r.Put("/admin/port-forwards/{id}", approvePortForward)
-	})
+	apiRouter.Group(publicRoutes)
+	apiRouter.Group(userRoutes)
+	apiRouter.Group(adminRoutes)
 
 	// Internal routes
 	internalRouter := chi.NewRouter()
@@ -321,6 +171,161 @@ func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 	publicRouter.Get("/*", frontHandler(c.FrontFS))
 
 	return nil
+}
+
+func publicRoutes(r chi.Router) {
+	r.Get("/", routeRoot)
+	r.Post("/login", login)
+	r.Get("/login/realms", listRealms) // This is a duplicate of the admin route, but it's necessary for the login.
+}
+
+func userRoutes(r chi.Router) {
+	r.Use(jwtauth.Verifier(tokenAuth))
+	r.Use(jwtauth.Authenticator(tokenAuth))
+
+	r.Get("/whoami", whoami)
+
+	r.Get("/vm", vms)
+	r.Get("/vm/templates", getVMTemplates)
+	r.Post("/vm", newVM)
+
+	// Group VM-specific endpoints with additional middleware
+	r.Route("/vm/{vmid}", vmRoutes)
+
+	r.Post("/net", createNet)
+	r.Get("/net", listNets)
+	r.Put("/net/{id}", updateNet)
+	r.Delete("/net/{id}", deleteNet)
+
+	r.Get("/interfaces", getAllInterfaces)
+
+	r.Get("/ssh-keys", getSSHKeys)
+	r.Post("/ssh-keys", addSSHKey)
+	r.Delete("/ssh-keys/{id}", deleteSSHKey)
+
+	r.Get("/vpn/wireguard", getUserWireguardPeers)
+	r.Post("/vpn/wireguard", addWireguardPeer)
+	r.Delete("/vpn/wireguard/{id}", deleteWireguardPeer)
+
+	r.Get("/port-forwards/public-ip", func(w http.ResponseWriter, _ *http.Request) {
+		if err := json.NewEncoder(w).Encode(map[string]string{"public_ip": portForwards.PublicIP}); err != nil {
+			logger.Error("marshaling public IP", "err", err)
+			http.Error(w, "Internal Server Error", http.StatusInternalServerError)
+
+			return
+		}
+	})
+
+	r.Get("/port-forwards", listPortForwards)
+	r.Post("/port-forwards", addPortForward)
+	r.Delete("/port-forwards/{id}", deletePortForward)
+
+	r.Get("/resources", getUserResources)
+
+	r.Get("/notify/telegram", listTelegramBots)
+	r.Post("/notify/telegram", createTelegramBot)
+	r.Patch("/notify/telegram/{id}", enableDisableTelegramBot)
+	r.Delete("/notify/telegram/{id}", deleteTelegramBot)
+	r.Post("/notify/telegram/{id}/test", testTelegramBot)
+
+	r.Get("/groups", listUserGroups)
+	r.Post("/groups", createGroup)
+
+	// This route does not require group ownership, as it's used to accept invitations
+	r.Get("/groups/invites", listGroupInvitations)
+	r.Patch("/groups/invites/{inviteid}", manageInvitation)
+
+	r.Route("/groups/{groupid}", groupRoutes)
+
+	r.Post("/ip-check", checkIfIPInUse)
+
+	r.Get("/settings", getUserSettings)
+	r.Put("/settings", updateUserSettings)
+}
+
+func vmRoutes(r chi.Router) {
+	r.Use(validateVMOwnership())
+
+	r.Get("/", getVM)
+	r.Delete("/", deleteVM)
+
+	r.Post("/start", changeVMState("start"))
+	r.Post("/stop", changeVMState("stop"))
+	r.Post("/restart", changeVMState("restart"))
+
+	r.Get("/interface", getInterfacesForVM)
+	r.Post("/interface", addInterface)
+
+	r.Route("/interface/{ifaceid}", func(r chi.Router) {
+		// Add Interface-specific middleware here (e.g., Interface ownership validation)
+		r.Use(validateInterfaceOwnership())
+
+		r.Put("/", updateInterface)
+		r.Delete("/", deleteInterface)
+	})
+
+	r.Get("/backup", listBackups)
+	r.Post("/backup", createBackup)
+
+	r.Delete("/backup/{backupid}", deleteBackup)
+	r.Post("/backup/{backupid}/restore", restoreBackup)
+	r.Post("/backup/{backupid}/protect", protectBackup)
+
+	r.Get("/backup/request", listBackupRequests)
+	r.Get("/backup/request/{requestid}", getBackupRequest)
+
+	r.Patch("/lifetime", updateVMLifetime)
+	r.Patch("/resources", updateVMResources)
+}
+
+func groupRoutes(r chi.Router) {
+	r.Use(validateGroupOwnership())
+	r.Get("/", getGroup)
+	r.Put("/", updateGroup)
+	r.Delete("/", deleteGroup)
+
+	// Invitations
+
+	r.Get("/invites", getGroupPendingInvitations)
+	r.Post("/invites", inviteUserToGroup)
+	r.Delete("/invites/{inviteid}", revokeGroupInvitation)
+
+	// Members management
+	r.Get("/members", listGroupMembers)
+	r.Get("/members/me", getMyGroupMembership)
+	r.Delete("/members/me", leaveGroup)
+	r.Delete("/members/{userid}", removeUserFromGroup)
+
+	// Resources management
+	r.Get("/resources", getGroupResources)
+	r.Put("/resources", setGroupResources)
+}
+
+func adminRoutes(r chi.Router) {
+	r.Use(jwtauth.Verifier(tokenAuth))
+	r.Use(AdminAuthenticator())
+
+	r.Get("/admin/users", internalListUsers)
+	r.Get("/admin/users/{id}", getUser)
+
+	r.Get("/admin/groups", adminListGroups)
+	r.Get("/admin/groups/{id}", adminGetGroup)
+	r.Put("/admin/groups/{id}/resources", adminUpdateGroupResources)
+
+	r.Get("/admin/realms", listRealms)
+	r.Get("/admin/realms/{id}", getRealm)
+	r.Put("/admin/realms/{id}", updateRealm)
+	r.Delete("/admin/realms/{id}", deleteRealm)
+
+	r.Post("/admin/realms", addRealm)
+	r.Put("/admin/users/limits", updateUserLimits)
+
+	r.Get("/admin/ssh-keys/global", getGlobalSSHKeys)
+	r.Post("/admin/ssh-keys/global", addGlobalSSHKey)
+	r.Delete("/admin/ssh-keys/global/{id}", deleteGlobalSSHKey)
+
+	r.Get("/admin/port-forwards", listAllPortForwards)
+	r.Put("/admin/port-forwards/{id}", approvePortForward)
 }
 
 func ListenAndServe() chan error {

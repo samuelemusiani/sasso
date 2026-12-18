@@ -436,7 +436,7 @@ func protectBackup(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	defer m.Unlock()
 
-	protected, err := proxmox.ProtectBackup(r.Context(), uint64(userID), vm.ID, backupid, vm.CreatedAt, reqBody.Protected)
+	protected, err := proxmox.ProtectBackup(r.Context(), vm.ID, backupid, vm.CreatedAt, reqBody.Protected)
 	if err != nil {
 		switch {
 		case errors.Is(err, proxmox.ErrBackupNotFound):

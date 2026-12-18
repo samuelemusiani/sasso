@@ -19,7 +19,7 @@ linters:
     - decorder
     - depguard
     # - dogsled - Checks assignments with too many blank identifiers
-    # - dupl - Detects duplicate fragments of code.
+    - dupl
     - dupword
     - durationcheck
     - embeddedstructfieldcheck
@@ -141,6 +141,10 @@ linters:
             - github.com/wneessen/go-mail
             - github.com/prometheus/client_golang
             - github.com/pressly/goose/v3
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
     staticcheck:
       checks:
         - all
@@ -184,6 +188,10 @@ linters:
         # A sequence of checks keeps the same form for the last one, instead of
         # returning its error directly.
         - name: if-return
+          disabled: true
+        # Bool parameters that carry the value to set are flagged as control
+        # coupling as soon as they are also used in a condition.
+        - name: flag-parameter
           disabled: true
         - name: enforce-switch-style
           arguments:
