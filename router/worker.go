@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"samuelemusiani/sasso/internal"
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/router/config"
 	"samuelemusiani/sasso/router/fw"
 	"samuelemusiani/sasso/router/gateway"
@@ -69,12 +70,14 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 		nets, err := internal.FetchNets(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
 			logger.Error("failed to get nets from main server", "error", err)
+			metrics.Error("nets", metrics.StageFetch)
 
 			failed = true
 		} else {
 			// The server allocates the addresses when a net is created, so they
 			// should never be empty. A net without them cannot be configured, so
 			// it is skipped.
+			fetched := len(nets)
 			nets = slices.DeleteFunc(nets, func(n internal.Net) bool {
 				if n.Subnet == "" || n.Gateway == "" {
 					logger.Error("net from main server has empty addresses, skipping it", "vnet", n.Name)
@@ -84,12 +87,16 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 
 				return false
 			})
+			metrics.SetInvalid("net", fetched-len(nets))
 
 			err = applyNetsToGateway(logger, gtw, nets)
 			if err != nil {
 				logger.Error("failed to apply nets to gateway", "error", err)
+				metrics.Error("nets", metrics.StageApply)
 
 				failed = true
+			} else {
+				metrics.Success("nets")
 			}
 		}
 
@@ -98,14 +105,18 @@ func worker(parentCtx context.Context, logger *slog.Logger, conf config.Server, 
 		portForwards, err := internal.FetchPortForwards(parentCtx, conf.Endpoint, conf.Secret)
 		if err != nil {
 			logger.Error("failed to get port forwards from main server", "error", err)
+			metrics.Error("port_forwards", metrics.StageFetch)
 
 			failed = true
 		} else {
 			err = applyPortForwardsToFirewall(logger, firewall, portForwards)
 			if err != nil {
 				logger.Error("failed to apply port forwards to firewall", "error", err)
+				metrics.Error("port_forwards", metrics.StageApply)
 
 				failed = true
+			} else {
+				metrics.Success("port_forwards")
 			}
 		}
 	}
@@ -119,6 +130,8 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 	if err != nil {
 		return fmt.Errorf("failed to get all interfaces from gateway: %w", err)
 	}
+
+	metrics.SetHost("interface", len(gtwInterfaces))
 
 	netsMap := make(map[uint32]internal.Net)
 	for _, n := range nets {
@@ -142,6 +155,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		}
 
 		logger.Info("Removed interface from gateway", "name", iface.FirewallInterfaceName)
+		metrics.Change("interface", metrics.ActionRemove)
 	}
 
 	// create interfaces present in nets slice but not in gateway
@@ -156,6 +170,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		}
 
 		logger.Info("Created new interface on gateway", "name", n.Name)
+		metrics.Change("interface", metrics.ActionAdd)
 	}
 
 	// verify interfaces that are present in both slices
@@ -196,6 +211,8 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 		if err != nil {
 			return fmt.Errorf("failed to create new interface on gateway: %w", err)
 		}
+
+		metrics.Change("interface", metrics.ActionFix)
 	}
 
 	return nil
@@ -207,11 +224,7 @@ func applyNetsToGateway(logger *slog.Logger, gtw gateway.Gateway, nets []interna
 // A rule that cannot be removed, added or verified does not stop the others:
 // the errors are returned joined at the end.
 func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, wantedRules []internal.PortForward) error {
-	currentRules, err := firewall.PortForwardRules()
-	if err != nil {
-		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
-	}
-
+	fetched := len(wantedRules)
 	wantedRules = slices.DeleteFunc(slices.Clone(wantedRules), func(pf internal.PortForward) bool {
 		ip, err := netip.ParseAddr(pf.DestIP)
 		if err != nil || !ip.Is4() {
@@ -222,6 +235,14 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 
 		return false
 	})
+	metrics.SetInvalid("port_forward", fetched-len(wantedRules))
+
+	currentRules, err := firewall.PortForwardRules()
+	if err != nil {
+		return fmt.Errorf("failed to get port forward rules from firewall: %w", err)
+	}
+
+	metrics.SetHost("port_forward", len(currentRules))
 
 	formatRule := func(r fw.Rule) string {
 		return fmt.Sprintf("%d-%s-%d", r.OutPort, r.DestIP, r.DestPort)
@@ -253,7 +274,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to remove port forward rule from firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to remove port forward rule from firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionRemove)
 	}
 
 	// Create port forwards present in pfs slice but not in firewall
@@ -272,7 +297,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionAdd)
 	}
 
 	// Verify port forwards that are present in both slices
@@ -314,7 +343,11 @@ func applyPortForwardsToFirewall(logger *slog.Logger, firewall fw.Firewall, want
 		if err != nil {
 			logger.Error("failed to add port forward rule to firewall", "rule", r, "error", err)
 			errs = append(errs, fmt.Errorf("failed to add port forward rule to firewall: %w", err))
+
+			continue
 		}
+
+		metrics.Change("port_forward", metrics.ActionFix)
 	}
 
 	return errors.Join(errs...)
