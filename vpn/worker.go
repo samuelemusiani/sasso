@@ -12,10 +12,13 @@ import (
 	"time"
 
 	"samuelemusiani/sasso/internal"
+	"samuelemusiani/sasso/internal/metrics"
 	"samuelemusiani/sasso/vpn/config"
 	"samuelemusiani/sasso/vpn/fw"
 	"samuelemusiani/sasso/vpn/wg"
 )
+
+const stageInterface = "interface"
 
 func checkConfig(serverConfig config.Server) error {
 	if serverConfig.Endpoint == "" {
@@ -78,10 +81,13 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("peers", metrics.StageFetch)
+
 			continue
 		}
 
 		peers := validWireguardPeers(logger, wanted.Peers)
+		metrics.SetInvalid("peer", len(wanted.Peers)-len(peers))
 
 		state, err := dev.State()
 		if err != nil {
@@ -89,8 +95,12 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("peers", metrics.StageApply)
+
 			continue
 		}
+
+		metrics.SetHost("peer", len(state.Peers))
 
 		var mismatches []error
 
@@ -111,6 +121,8 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("peers", stageInterface)
+
 			continue
 		}
 
@@ -119,6 +131,10 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 			logger.Error("failed to apply wireguard peers", "error", err)
 
 			failed = true
+
+			metrics.Error("peers", metrics.StageApply)
+		} else {
+			metrics.Success("peers")
 		}
 
 		// ----- nets -----
@@ -129,8 +145,12 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			failed = true
 
+			metrics.Error("firewall", metrics.StageFetch)
+
 			continue
 		}
+
+		fetchedNets := len(nets)
 
 		// The server allocates the addresses when a net is created, so they
 		// should never be empty. A net without them cannot get a rule.
@@ -143,12 +163,17 @@ func worker(parentCtx context.Context, logger *slog.Logger, dev *wg.Interface, f
 
 			return false
 		})
+		metrics.SetInvalid("net", fetchedNets-len(nets))
 
 		err = applyNetsToFirewall(firewall, peers, nets)
 		if err != nil {
 			logger.Error("failed to apply nets to firewall", "error", err)
 
 			failed = true
+
+			metrics.Error("firewall", metrics.StageApply)
+		} else {
+			metrics.Success("firewall")
 		}
 	}
 }
@@ -222,6 +247,7 @@ func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, current map[str
 		}
 
 		logger.Info("removed wireguard peer", "public_key", publicKey)
+		metrics.Change("peer", metrics.ActionRemove)
 	}
 
 	for _, p := range peers {
@@ -238,6 +264,12 @@ func applyWireguardPeers(logger *slog.Logger, dev *wg.Interface, current map[str
 		}
 
 		logger.Info("set wireguard peer", "peer_id", p.ID, "public_key", p.PublicKey, "ip", p.IP)
+
+		if ok {
+			metrics.Change("peer", metrics.ActionFix)
+		} else {
+			metrics.Change("peer", metrics.ActionAdd)
+		}
 	}
 
 	return errors.Join(errs...)

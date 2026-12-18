@@ -28,3 +28,8 @@ base_path = "/etc/shorewall"
 # will cause issues. If this value is changed, make sure to clean up existing
 # rules in shorewall configuration by hand.
 id = "4110bfa0-16aa-4109-b864-da67ac4c4755"
+
+[metrics]
+# Address and port to serve the Prometheus metrics on, at /metrics. Empty
+# disables it. Bind it only to a management address, e.g. "10.0.0.2:9101".
+bind = ""
