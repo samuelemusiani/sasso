@@ -587,7 +587,7 @@ func parseBackupNotes(notes string) (*BackupNotes, error) {
 }
 
 //nolint:revive // protected is fine here, we're not considering it as a control flag.
-func ProtectBackup(parentCtx context.Context, userID, vmID uint64, backupid string, since time.Time, protected bool) (bool, error) {
+func ProtectBackup(parentCtx context.Context, vmID uint64, backupid string, since time.Time, protected bool) (bool, error) {
 	vm, err := db.GetVMByID(vmID)
 	if err != nil {
 		logger.Error("failed to get VM by ID", "VMID", vmID, "error", err)
