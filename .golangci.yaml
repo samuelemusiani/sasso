@@ -185,6 +185,10 @@ linters:
         # returning its error directly.
         - name: if-return
           disabled: true
+        # Bool parameters that carry the value to set are flagged as control
+        # coupling as soon as they are also used in a condition.
+        - name: flag-parameter
+          disabled: true
         - name: enforce-switch-style
           arguments:
             # Allow switch statements without a default case.
