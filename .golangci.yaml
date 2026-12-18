@@ -141,6 +141,10 @@ linters:
             - github.com/wneessen/go-mail
             - github.com/prometheus/client_golang
             - github.com/pressly/goose/v3
+    nolintlint:
+      require-explanation: true
+      require-specific: true
+
     staticcheck:
       checks:
         - all
