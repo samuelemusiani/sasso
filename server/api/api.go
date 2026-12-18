@@ -132,16 +132,16 @@ func Init(apiLogger *slog.Logger, c Config) error { //nolint:maintidx
 		apiRouter.Use(middleware.Logger)
 	}
 
-	apiRouter.Use(middleware.Recoverer)
 	apiRouter.Use(prometheusHandler)
+	apiRouter.Use(middleware.Recoverer)
 	apiRouter.Use(middleware.Heartbeat("/api/ping"))
 
 	if c.PrivateServer.LogRequests {
 		privateRouter.Use(middleware.Logger)
 	}
 
-	privateRouter.Use(middleware.Recoverer)
 	privateRouter.Use(prometheusHandler)
+	privateRouter.Use(middleware.Recoverer)
 	privateRouter.Use(middleware.Heartbeat("/internal/ping"))
 
 	tokenAuth = jwtauth.New("HS256", c.Key, nil)
