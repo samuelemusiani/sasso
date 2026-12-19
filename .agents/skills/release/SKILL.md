@@ -10,12 +10,15 @@ The version is not stored in any file: the binaries take it from
 
 ## Steps
 
-1. **Check the state.** `develop` is clean and pushed, CI (`Build and tests`
+1. **Propose the version.** List the changes with
+   `git log --oneline <last tag>..develop` and suggest a version with the
+   reason. Before 1.0, bump the minor version (`0.X.0`) for breaking changes,
+   new features or manual upgrade steps, and the patch version (`0.x.Y`) when
+   there are only fixes and compatible changes. Do nothing else until the user
+   agrees on the version.
+2. **Check the state.** `develop` is clean and pushed, CI (`Build and tests`
    and `Lint`) passes on its last commit, and `main` has no commit missing from
-   `develop`. List the changes with `git log --oneline <last tag>..develop`.
-2. **Pick the version.** Before 1.0, bump the minor version (`0.X.0`) for
-   breaking changes, new features or manual upgrade steps, and the patch
-   version (`0.x.Y`) when there are only fixes and compatible changes.
+   `develop`.
 3. **Merge and tag** (the tag is GPG-signed and annotated):
    ```sh
    git switch main
