@@ -101,6 +101,10 @@ func Init(proxmoxLogger *slog.Logger, c config.Proxmox) error {
 		proxmox.WithHTTPClient(&httpClient),
 		proxmox.WithAPIToken(c.TokenID, c.Secret))
 
+	for _, result := range []string{"ok", "warnings", "failed"} {
+		proxmoxTasks.WithLabelValues(result).Add(0)
+	}
+
 	VMTemplates = make(map[string]*VMTemplate)
 	for name, vmid := range c.Templates {
 		VMTemplates[name] = &VMTemplate{

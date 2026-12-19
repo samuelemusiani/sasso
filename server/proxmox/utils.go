@@ -236,14 +236,19 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 	}
 
 	if isSuccessful {
+		proxmoxTasks.WithLabelValues("ok").Inc()
+
 		return nil
 	}
 
 	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
+		proxmoxTasks.WithLabelValues("warnings").Inc()
 		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
 
 		return nil
 	}
+
+	proxmoxTasks.WithLabelValues("failed").Inc()
 
 	return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
 }
