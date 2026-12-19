@@ -130,7 +130,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 					if err != nil {
 						logger.Error("failed to send VM expiration notification", "vmid", v.ID, "days_before", i, "error", err)
 
-						continue
+						break
 					}
 
 					_, err = db.NewVMExpirationNotification(v.ID, uint(i), v.LifeTime)
