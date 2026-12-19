@@ -1,16 +1,21 @@
 <script setup lang="ts">
-import { useRoute, RouterLink } from 'vue-router'
+import { useRoute, useRouter, RouterLink } from 'vue-router'
 import { computed } from 'vue'
 
 const route = useRoute()
+const router = useRouter()
 const helpComponent = computed(() => route.meta.helpComponent)
 
 import { useUiStore } from '@/stores/ui'
 const ui = useUiStore()
 
-const fullHelpRoute = computed(() => {
-  return '/help' + route.path
-})
+const fullHelpRoute = computed(
+  () =>
+    router
+      .getRoutes()
+      .find((r) => r.path.startsWith('/help/') && r.components?.default === helpComponent.value)
+      ?.path,
+)
 </script>
 
 <template>
@@ -39,6 +44,7 @@ const fullHelpRoute = computed(() => {
             Close
           </button>
           <RouterLink
+            v-if="fullHelpRoute"
             :to="fullHelpRoute"
             class="btn btn-info flex-1 rounded-lg"
             @click="ui.closeHelp()"
