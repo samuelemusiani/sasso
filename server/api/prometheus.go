@@ -15,7 +15,7 @@ var requestDuration = promauto.NewHistogramVec(
 	prometheus.HistogramOpts{
 		Name:    "sasso_http_request_duration_seconds",
 		Help:    "Duration of HTTP requests handled by the server.",
-		Buckets: prometheus.DefBuckets,
+		Buckets: []float64{0.00025, 0.0005, 0.001, 0.0025, 0.005, 0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2.5, 5, 10},
 	}, []string{"method", "code", "route"},
 )
 
