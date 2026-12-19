@@ -26,7 +26,13 @@ The version is not stored in any file: the binaries take it from
    git tag -s vX.Y.Z -m "version vX.Y.Z"
    ```
 4. **Push** `main` and the tag: `git push origin main vX.Y.Z`.
-5. **Publish** the release notes, titled `vX.Y.Z`:
+5. **Bring `develop` to `main`'s merge commit** (a fast-forward) and push it:
+   ```sh
+   git switch develop
+   git merge --ff-only main
+   git push origin develop
+   ```
+6. **Publish** the release notes, titled `vX.Y.Z`:
    `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>`.
    Attach upgrade instructions, if any, as an extra argument.
 
