@@ -557,7 +557,7 @@ func updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	s.MailSSHKeysChangedOnVMNotification = req.MailSSHKeysChangedOnVMNotification
 	s.MailUserInvitationNotification = req.MailUserInvitationNotification
 	s.MailUserRemovalFromGroupNotification = req.MailUserRemovalFromGroupNotification
-	s.MailLifetimeOfVMExpiredNotification = req.MailUserRemovalFromGroupNotification
+	s.MailLifetimeOfVMExpiredNotification = req.MailLifetimeOfVMExpiredNotification
 
 	s.TelegramPortForwardNotification = req.TelegramPortForwardNotification
 	s.TelegramVMStatusUpdateNotification = req.TelegramVMStatusUpdateNotification
@@ -568,7 +568,7 @@ func updateUserSettings(w http.ResponseWriter, r *http.Request) {
 	s.TelegramSSHKeysChangedOnVMNotification = req.TelegramSSHKeysChangedOnVMNotification
 	s.TelegramUserInvitationNotification = req.TelegramUserInvitationNotification
 	s.TelegramUserRemovalFromGroupNotification = req.TelegramUserRemovalFromGroupNotification
-	s.TelegramLifetimeOfVMExpiredNotification = req.TelegramUserRemovalFromGroupNotification
+	s.TelegramLifetimeOfVMExpiredNotification = req.TelegramLifetimeOfVMExpiredNotification
 
 	if err := db.UpdateSettings(s); err != nil {
 		logger.Error("failed to update user settings", "error", err)
