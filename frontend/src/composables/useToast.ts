@@ -11,6 +11,11 @@ let nextId = 0
 
 export const useToastService = () => {
   const addToast = (message: string, type: Toast['type'] = 'info', duration = 3000) => {
+    const shown = toasts.value.find((t) => t.message === message && t.type === type)
+    if (shown) {
+      return shown.id
+    }
+
     const id = nextId++
     toasts.value.push({ id, message, type })
 

@@ -60,12 +60,12 @@ api.interceptors.response.use(
           await router.push({ path: '/login', query: { next } })
         }
       }
+    } else if (!error.response) {
+      toast.error('Cannot reach the server')
     } else if (status >= 500 || status === 403) {
       await router.push(`/error/${status}`)
     } else if (status !== 400 && status !== 409) {
-      let message = error.message
-      message += ': ' + error.response?.data || 'An error occurred'
-      toast.error(message)
+      toast.error(`${error.message}: ${error.response.data}`)
     }
     return Promise.reject(error)
   },
