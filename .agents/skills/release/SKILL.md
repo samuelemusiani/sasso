@@ -16,9 +16,6 @@ The version is not stored in any file: the binaries take it from
 2. **Pick the version.** Before 1.0, bump the minor version (`0.X.0`) for
    breaking changes, new features or manual upgrade steps, and the patch
    version (`0.x.Y`) when there are only fixes and compatible changes.
-   Breaking changes include renamed or removed Prometheus metrics and labels,
-   new required configuration, schema changes that need manual steps, and
-   changes to the internal API between server, router and VPN.
 3. **Merge and tag** (the tag is GPG-signed and annotated):
    ```sh
    git switch main
@@ -32,13 +29,17 @@ The version is not stored in any file: the binaries take it from
 
 ## Release notes
 
-- Start with `# Sasso vX.Y.Z` and one paragraph that sums up the release.
+Keep the notes as short as possible: they are read faster than a long text.
+One line per change where it fits, and only what matters to whoever runs Sasso.
+
+- Start with `# Sasso vX.Y.Z` and one sentence that sums up the release.
 - Follow with a quote block on upgrading: whether the database, the
   configuration or Proxmox need changes, and whether server, router and VPN
   must be upgraded together. Manual steps go in an attached
   `UPGRADE-from-vA.B.C.md`, numbered in the order they must be done.
 - Use only the sections that apply, in this order: `## Breaking changes`,
-  `## Features`, `## Bug fixes`, `## Internal`, `## Dependencies`.
+  `## Features`, `## Bug fixes`. Leave out internal changes (refactoring,
+  lint, tests, agent instructions) and dependency updates.
 - Each entry says what changed for whoever runs Sasso and ends with the short
   hashes of its commits in parentheses, e.g. `(946be41, d920d75)`. Write the
   hashes as plain text: GitHub does not link them inside backticks.
