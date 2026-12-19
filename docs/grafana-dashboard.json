@@ -251,7 +251,7 @@
                       "kind": "DataQuery",
                       "spec": {
                         "editorMode": "code",
-                        "expr": "round(sum(increase(sasso_notification_deliveries_total{instance=~\"$server\", result=\"failure\"}[$__range])))",
+                        "expr": "round(sum(increase(sasso_notification_deliveries_total{instance=~\"$server\", result=~\"failure|expired\"}[$__range])))",
                         "instant": true,
                         "legendFormat": "__auto",
                         "range": false
@@ -266,7 +266,7 @@
               "transformations": []
             }
           },
-          "description": "Notification sends in the selected time range where a recipient or a Telegram bot could not be reached.",
+          "description": "Notifications given up in the selected time range: the recipient or its Telegram bots rejected them, 5 attempts failed, or they were pending for more than 24 h.",
           "id": 12,
           "links": [],
           "title": "Failed deliveries",
@@ -4040,7 +4040,7 @@
               "transformations": []
             }
           },
-          "description": "Notifications waiting at the start of each notification worker cycle (every 30 s). Short spikes are normal; a level that keeps growing means sends are failing or rate limited.",
+          "description": "Notifications waiting at the start of each notification worker cycle (every 30 s). Short spikes are normal; a level that keeps growing means a channel is paused or the rate limits are reached.",
           "id": 37,
           "links": [],
           "title": "Pending notifications",
@@ -4140,7 +4140,7 @@
               "transformations": []
             }
           },
-          "description": "Notifications sent per minute by channel. failure: at least one recipient or Telegram bot could not be reached.",
+          "description": "Notification delivery outcomes per minute by channel. deferred: kept pending to retry after an error not caused by the recipient; failure: given up; expired: pending for more than 24 h.",
           "id": 38,
           "links": [],
           "title": "Deliveries",
@@ -4189,13 +4189,28 @@
                   {
                     "matcher": {
                       "id": "byRegexp",
-                      "options": ".*failure"
+                      "options": ".*(failure|expired)"
                     },
                     "properties": [
                       {
                         "id": "color",
                         "value": {
                           "fixedColor": "red",
+                          "mode": "fixed"
+                        }
+                      }
+                    ]
+                  },
+                  {
+                    "matcher": {
+                      "id": "byRegexp",
+                      "options": ".*deferred"
+                    },
+                    "properties": [
+                      {
+                        "id": "color",
+                        "value": {
+                          "fixedColor": "orange",
                           "mode": "fixed"
                         }
                       }
@@ -6712,6 +6727,110 @@
             "version": ""
           }
         }
+      },
+      "panel-60": {
+        "kind": "Panel",
+        "spec": {
+          "data": {
+            "kind": "QueryGroup",
+            "spec": {
+              "queries": [
+                {
+                  "kind": "PanelQuery",
+                  "spec": {
+                    "hidden": false,
+                    "query": {
+                      "datasource": {
+                        "name": "${datasource}"
+                      },
+                      "group": "prometheus",
+                      "kind": "DataQuery",
+                      "spec": {
+                        "editorMode": "code",
+                        "expr": "max by (channel) (sasso_notification_channel_paused{instance=~\"$server\"})",
+                        "instant": false,
+                        "legendFormat": "{{channel}}",
+                        "range": true
+                      },
+                      "version": "v0"
+                    },
+                    "refId": "A"
+                  }
+                }
+              ],
+              "queryOptions": {},
+              "transformations": []
+            }
+          },
+          "description": "Whether sending on each notification channel is paused after a delivery error not caused by the recipient (no connectivity, provider down or over its quota). Pauses grow from 1 min to 1 h while the errors continue.",
+          "id": 60,
+          "links": [],
+          "title": "Notification channels",
+          "vizConfig": {
+            "group": "state-timeline",
+            "kind": "VizConfig",
+            "spec": {
+              "fieldConfig": {
+                "defaults": {
+                  "color": {
+                    "mode": "thresholds"
+                  },
+                  "custom": {
+                    "fillOpacity": 80,
+                    "lineWidth": 0
+                  },
+                  "mappings": [
+                    {
+                      "options": {
+                        "0": {
+                          "color": "green",
+                          "index": 0,
+                          "text": "Sending"
+                        },
+                        "1": {
+                          "color": "red",
+                          "index": 1,
+                          "text": "Paused"
+                        }
+                      },
+                      "type": "value"
+                    }
+                  ],
+                  "thresholds": {
+                    "mode": "absolute",
+                    "steps": [
+                      {
+                        "color": "green",
+                        "value": null
+                      },
+                      {
+                        "color": "red",
+                        "value": 1
+                      }
+                    ]
+                  }
+                },
+                "overrides": []
+              },
+              "options": {
+                "alignValue": "left",
+                "legend": {
+                  "displayMode": "list",
+                  "placement": "bottom",
+                  "showLegend": false
+                },
+                "mergeValues": true,
+                "rowHeight": 0.8,
+                "showValue": "never",
+                "tooltip": {
+                  "mode": "single",
+                  "sort": "none"
+                }
+              }
+            },
+            "version": ""
+          }
+        }
       }
     },
     "layout": {
@@ -7223,6 +7342,19 @@
                         "width": 8,
                         "x": 16,
                         "y": 0
+                      }
+                    },
+                    {
+                      "kind": "GridLayoutItem",
+                      "spec": {
+                        "element": {
+                          "kind": "ElementReference",
+                          "name": "panel-60"
+                        },
+                        "height": 4,
+                        "width": 16,
+                        "x": 0,
+                        "y": 8
                       }
                     }
                   ]

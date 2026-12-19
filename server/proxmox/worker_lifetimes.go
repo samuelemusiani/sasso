@@ -59,13 +59,13 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				continue
 			}
 
-			err = notifyVMOwner(&v, notify.SendVMEliminatedNotification, notify.SendVMEliminatedNotificationToGroup)
+			err = notify.SendVMEliminatedNotification(&v)
 			if err != nil {
 				logger.Error("failed to send VM eliminated notification", "vmid", v.ID, "error", err)
 			}
 		case v.LifeTime.Before(time.Now()) && !slices.ContainsFunc(notifications, fn(0)):
 			if v.Status == string(VMStatusStopped) {
-				err = notifyVMOwner(&v, notify.SendLifetimeOfVMExpired, notify.SendLifetimeOfVMExpiredToGroup)
+				err = notify.SendLifetimeOfVMExpiredNotification(&v)
 				if err != nil {
 					logger.Error("failed to send VM stopped notification", "vmid", v.ID, "error", err)
 				}
@@ -102,7 +102,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 				}
 			}
 
-			err = notifyVMOwner(&v, notify.SendVMStoppedNotification, notify.SendVMStoppedNotificationToGroup)
+			err = notify.SendVMStoppedNotification(&v)
 			if err != nil {
 				logger.Error("failed to send VM stopped notification", "vmid", v.ID, "error", err)
 			}
@@ -120,13 +120,7 @@ func enforceVMLifetimes(parentCtx context.Context) {
 
 				if v.LifeTime.Before(time.Now().AddDate(0, 0, int(i))) && v.LifeTime.After(v.CreatedAt.AddDate(0, 0, int(i))) {
 					// Send notification for i day before expiration
-					err = notifyVMOwner(&v,
-						func(id uint, name string) error {
-							return notify.SendVMExpirationNotification(id, name, int(i))
-						},
-						func(id uint, name string) error {
-							return notify.SendVMExpirationNotificationToGroup(id, name, int(i))
-						})
+					err = notify.SendVMExpirationNotification(&v, int(i))
 					if err != nil {
 						logger.Error("failed to send VM expiration notification", "vmid", v.ID, "days_before", i, "error", err)
 

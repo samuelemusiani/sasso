@@ -8,6 +8,15 @@ import (
 	"gorm.io/gorm"
 )
 
+const (
+	NotificationStatusPending = "pending"
+	NotificationStatusSent    = "sent"
+	NotificationStatusFailed  = "failed"
+	NotificationStatusExpired = "expired"
+)
+
+// Notification is the delivery of a message to one user on one channel
+// ("email" or "telegram").
 type Notification struct {
 	ID        uint `gorm:"primaryKey"`
 	CreatedAt time.Time
@@ -16,42 +25,56 @@ type Notification struct {
 	Status  string `gorm:"not null"`
 	Body    string `gorm:"type:text;not null"`
 	Subject string `gorm:"type:varchar(255);not null"`
+	Channel string `gorm:"not null"`
 
-	Email    bool `gorm:"not null"`
-	Telegram bool `gorm:"not null"`
+	Attempts uint `gorm:"not null"`
+	SentAt   *time.Time
 
 	UserID uint `gorm:"not null"`
 }
 
 func GetPendingNotifications() ([]Notification, error) {
 	var notifs []Notification
-	if err := db.Where("status = ?", "pending").Order("id").Find(&notifs).Error; err != nil {
+	if err := db.Where("status = ?", NotificationStatusPending).Order("id").Find(&notifs).Error; err != nil {
 		return nil, fmt.Errorf("failed to get pending notifications: %w", err)
 	}
 
 	return notifs, nil
 }
 
-func SetNotificationAsSent(id uint) error {
-	if err := db.Model(&Notification{ID: id}).Update("status", "sent").Error; err != nil {
-		return fmt.Errorf("failed to set notification as sent: %w", err)
+// GetNotificationsSentSince returns the user and the sending time of the
+// notifications sent after t.
+func GetNotificationsSentSince(t time.Time) ([]Notification, error) {
+	var notifs []Notification
+	if err := db.Select("user_id", "sent_at").Where("sent_at > ?", t).Find(&notifs).Error; err != nil {
+		return nil, fmt.Errorf("failed to get sent notifications: %w", err)
+	}
+
+	return notifs, nil
+}
+
+// UpdateNotificationStatus sets the status and the attempts of a notification,
+// and its sending time when status is sent.
+func UpdateNotificationStatus(id uint, status string, attempts uint) error {
+	values := map[string]any{"status": status, "attempts": attempts}
+	if status == NotificationStatusSent {
+		values["sent_at"] = time.Now()
+	}
+
+	if err := db.Model(&Notification{}).Where("id = ?", id).Updates(values).Error; err != nil {
+		return fmt.Errorf("failed to update notification status: %w", err)
 	}
 
 	return nil
 }
 
-func InsertNotification(userID uint, subject, body string, mail, telegram bool) error {
-	ntf := Notification{
-		UserID:   userID,
-		Subject:  subject,
-		Body:     body,
-		Email:    mail,
-		Telegram: telegram,
-		Status:   "pending",
+func InsertNotifications(ntfs []Notification) error {
+	if len(ntfs) == 0 {
+		return nil
 	}
 
-	if err := db.Create(&ntf).Error; err != nil {
-		return fmt.Errorf("failed to insert notification: %w", err)
+	if err := db.Create(&ntfs).Error; err != nil {
+		return fmt.Errorf("failed to insert notifications: %w", err)
 	}
 
 	return nil
@@ -132,15 +155,6 @@ func DeleteTelegramBot(id uint, userID uint) error {
 	}
 
 	return nil
-}
-
-func GetUsersWithTelegramBots() ([]uint, error) {
-	var userIDs []uint
-	if err := db.Model(&TelegramBot{}).Where("enabled = ?", true).Distinct().Pluck("user_id", &userIDs).Error; err != nil {
-		return nil, fmt.Errorf("failed to get users with telegram bots: %w", err)
-	}
-
-	return userIDs, nil
 }
 
 func GetTelegramBotByID(id uint) (*TelegramBot, error) {

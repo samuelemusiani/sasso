@@ -40,8 +40,7 @@ type User struct {
 	SSHKeys        []SSHKey        `gorm:"foreignKey:UserID"`
 	PortForwards   []PortForward   `gorm:"polymorphic:Owner;polymorphicValue:User"`
 	BackupRequests []BackupRequest `gorm:"polymorphic:Owner;polymorphicValue:User"`
-	// Notifications  []Notification  `gorm:"foreignKey:UserID"`
-	// We can't have notifications here because we set UserID to 0 for global notifications
+	Notifications  []Notification  `gorm:"foreignKey:UserID"`
 	TelegramBots   []TelegramBot   `gorm:"foreignKey:UserID"`
 	WireguardPeers []WireguardPeer `gorm:"foreignKey:UserID"`
 
@@ -293,15 +292,6 @@ func UpdateUserLimits(userID uint, maxCores uint, maxRAM uint, maxDisk uint, max
 
 		return nil
 	})
-}
-
-func GetAllUserEmails() ([]string, error) {
-	var emails []string
-	if err := db.Model(&User{}).Where("id != ?", 1).Pluck("email", &emails).Error; err != nil {
-		return nil, fmt.Errorf("failed to retrieve all user emails: %w", err)
-	}
-
-	return emails, nil
 }
 
 func getAdminIDTransaction(tx *gorm.DB) (uint, error) {

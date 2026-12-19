@@ -87,7 +87,7 @@ storage = "local"
 
 [notifications]
 enabled = true
-rate_limits = true # Enable rate limiting on notifications
+rate_limits = true # Enable rate limiting on notifications, counted per delivery (one user on one channel) over the last minute and the last 24 hours
 max_per_day = 1000 # To avoid hitting email provider limits
 max_per_minute = 20 # To avoid single bursts
 max_per_user_per_day = 100 # Share of max_per_day each recipient can use

@@ -67,24 +67,8 @@ func setDBVMStatus(id uint64, s VMStatus) {
 	}
 }
 
-// notifyVMOwner sends a notification about v to the user that owns it, or to
-// every member of the group that owns it.
-func notifyVMOwner(v *db.VM, toUser, toGroup func(ownerID uint, vmName string) error) error {
-	if v.OwnerType == "Group" {
-		return toGroup(v.OwnerID, v.Name)
-	}
-
-	return toUser(v.OwnerID, v.Name)
-}
-
 func notifyVMStatusUpdate(v *db.VM, status string) {
-	err := notifyVMOwner(v,
-		func(id uint, name string) error {
-			return notify.SendVMStatusUpdateNotification(id, name, status)
-		},
-		func(id uint, name string) error {
-			return notify.SendVMStatusUpdateNotificationToGroup(id, name, status)
-		})
+	err := notify.SendVMStatusUpdateNotification(v, status)
 	if err != nil {
 		logger.Error("failed to send VM status update notification", "vmid", v.ID, "new_status", status, "err", err)
 	}
@@ -1074,7 +1058,7 @@ func applySSHKeys(parentCtx context.Context, vm *gprox.VirtualMachine, v *db.VM,
 	}
 
 	if changed && v.SSHKeysApplied != nil && v.OwnerType == "Group" {
-		err = notify.SendSSHKeysChangedOnVMToGroup(v.OwnerID, v.Name)
+		err = notify.SendSSHKeysChangedOnVMNotification(v)
 		if err != nil {
 			logger.Error("failed to send SSH keys changed notification to group", "vmid", v.ID, "err", err)
 		}
