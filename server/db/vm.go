@@ -25,6 +25,9 @@ type VM struct {
 	LifeTime time.Time `gorm:"not null"`
 
 	IncludeGlobalSSHKeys bool `gorm:"not null"`
+	// SSHKeysApplied is the SHA-256 of the cloud-init sshkeys value last
+	// applied to the VM in Proxmox, nil if none was applied.
+	SSHKeysApplied *string `gorm:"type:varchar(64)"`
 
 	OwnerID   uint   `gorm:"not null;index"`
 	OwnerType string `gorm:"not null;index"`
@@ -208,6 +211,15 @@ func UpdateVMStatus(vmID uint64, status string) error {
 		}
 
 		return fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return nil
+}
+
+func UpdateVMSSHKeysApplied(vmID uint64, hash *string) error {
+	err := db.Model(&VM{ID: vmID}).UpdateColumn("ssh_keys_applied", hash).Error
+	if err != nil {
+		return fmt.Errorf("failed to update applied SSH keys of VM: %w", err)
 	}
 
 	return nil

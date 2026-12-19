@@ -254,6 +254,12 @@ var errRestoredNetsNotReconciled = errors.New("network cards not reconciled afte
 // configureVMs applies the DB values. The disk is handled by
 // reconcileRestoredDisk.
 func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID uint64, outcome restoreOutcome) error {
+	// The restore replaced the SSH keys with those in the backup
+	err := db.UpdateVMSSHKeysApplied(vmID, nil)
+	if err != nil {
+		return err
+	}
+
 	vm, err := getProxmoxVM(parentCtx, node, int(vmID))
 	if err != nil {
 		return err
