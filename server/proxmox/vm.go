@@ -906,6 +906,61 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 	return nil
 }
 
+// RenameVM sets the name of a stopped VM and sets it to pre-configuring, so
+// the worker applies the name in Proxmox before the VM can be started.
+func RenameVM(vmid uint64, name string) error {
+	if !vmNameRegex.MatchString(name) || len(name) > 16 {
+		return errors.Join(ErrInvalidVMParam, errors.New("invalid name"))
+	}
+
+	vm, err := db.GetVMByID(vmid)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrVMNotFound
+		}
+
+		logger.Error("Failed to get VM from database for renaming", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	if vm.Name == name {
+		return nil
+	}
+
+	if vm.Status != string(VMStatusStopped) {
+		return ErrInvalidVMState
+	}
+
+	var exists bool
+	if vm.OwnerType == "Group" {
+		exists, err = db.ExistsVMWithGroupIDAndName(vm.OwnerID, name)
+	} else {
+		exists, err = db.ExistsVMWithUserIDAndName(vm.OwnerID, name)
+	}
+
+	if err != nil {
+		logger.Error("Failed to check if VM name exists", "vmID", vmid, "error", err)
+
+		return err
+	} else if exists {
+		return errors.Join(ErrInvalidVMParam, errors.New("vm name already exists"))
+	}
+
+	renamed, err := db.RenameVMIfStatus(vmid, string(VMStatusStopped), name, string(VMStatusPreConfiguring))
+	if err != nil {
+		logger.Error("Failed to rename VM in database", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	if !renamed {
+		return ErrInvalidVMState
+	}
+
+	return nil
+}
+
 func exceedsLimit(used, add, limit uint) bool {
 	return add > limit || used > limit-add
 }

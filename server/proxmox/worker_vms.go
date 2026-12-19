@@ -409,8 +409,8 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 }
 
 // This function configures VMs that are in the 'pre-configuring' status.
-// Configuration includes setting the number of cores, RAM, disk size and SSH
-// keys
+// Configuration includes setting the name, the number of cores, RAM, disk size
+// and SSH keys
 func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 	if parentCtx.Err() != nil {
 		return
@@ -443,6 +443,27 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			logger.Info("VM is locked in Proxmox, retrying configuration later", "vmid", v.ID, "lock", vm.Lock, "config_lock", vm.VirtualMachineConfig.Lock)
 
 			continue
+		}
+
+		if cClone.UserVMNames && vm.VirtualMachineConfig.Name != v.Name {
+			err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "name", Value: v.Name})
+			if err != nil {
+				logger.Error("failed to set name on VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+
+			// The name is the hostname given by cloud-init
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			err = vm.RegenerateCloudInitImage(ctx)
+
+			cancel()
+
+			if err != nil {
+				logger.Error("failed to regenerate cloud-init image of VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
 		}
 
 		// Proxmox applies a change to cores or memory of a running VM only at

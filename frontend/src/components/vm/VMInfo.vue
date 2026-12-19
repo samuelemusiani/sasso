@@ -59,6 +59,43 @@ function updateLifetime(extend_by: number) {
     })
 }
 
+const renaming = ref(false)
+const newName = ref('')
+
+const renameTitle = computed(() => {
+  switch ($props.vm.status) {
+    case 'stopped':
+      return 'Rename'
+    case 'running':
+      return 'Stop the VM to rename it'
+    case 'pre-configuring':
+    case 'configuring':
+      return 'The VM is being configured, wait until it finishes'
+    default:
+      return 'The VM must be stopped to rename it'
+  }
+})
+
+function startRename() {
+  newName.value = $props.vm.name
+  renaming.value = true
+}
+
+function renameVM(vmid: number) {
+  loading.start('vm', vmid, 'rename')
+  api
+    .patch(`/vm/${vmid}/name`, { name: newName.value })
+    .then(() => {
+      renaming.value = false
+      $emit('update-vm')
+    })
+    .catch((err) => {
+      console.error('Failed to rename VM:', err)
+      toastError('Failed to rename VM: ' + err.response?.data)
+    })
+    .finally(() => loading.stop('vm', vmid, 'rename'))
+}
+
 function stopVM(vmid: number) {
   loading.start('vm', vmid, 'stop')
   api
@@ -120,7 +157,43 @@ const disableDelete = computed(() => {
 
 <template>
   <div class="flex flex-col gap-2">
-    <div class="mb-4 text-2xl font-bold">Name: {{ $props.vm.name }}</div>
+    <div class="mb-4 flex items-center gap-2 text-2xl font-bold">
+      <span>Name:</span>
+      <template v-if="renaming">
+        <input
+          v-model="newName"
+          type="text"
+          maxlength="16"
+          class="input input-sm w-48 rounded-lg"
+          @keyup.enter="renameVM(vm.id)"
+          @keyup.esc="renaming = false"
+        />
+        <button
+          @click="renameVM(vm.id)"
+          :disabled="isLoading(vm.id, 'rename')"
+          class="btn btn-success btn-outline btn-sm btn-circle"
+          title="Save"
+        >
+          <span v-if="isLoading(vm.id, 'rename')" class="loading loading-spinner loading-xs"></span>
+          <IconVue v-else icon="material-symbols:check" class="text-lg" />
+        </button>
+        <button @click="renaming = false" class="btn btn-ghost btn-sm btn-circle" title="Cancel">
+          <IconVue icon="material-symbols:close" class="text-lg" />
+        </button>
+      </template>
+      <template v-else>
+        <span>{{ $props.vm.name }}</span>
+        <span v-if="vm.group_role !== 'member'" :title="renameTitle">
+          <button
+            @click="startRename"
+            :disabled="vm.status !== 'stopped'"
+            class="btn btn-ghost btn-sm btn-circle"
+          >
+            <IconVue icon="material-symbols:edit" class="text-lg" />
+          </button>
+        </span>
+      </template>
+    </div>
     <div class="mb-2 font-semibold text-gray-600">ID: {{ $props.vm.id }}</div>
     <div>Notes: {{ $props.vm.notes }}</div>
     <div class="flex gap-4">

@@ -234,6 +234,16 @@ func UpdateVMStatusIfStatus(vmID uint64, fromStatus, status string) (bool, error
 	return result.RowsAffected == 1, nil
 }
 
+func RenameVMIfStatus(vmID uint64, fromStatus, name, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).
+		Updates(map[string]any{"name": name, "status": status})
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to rename VM: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
 func UpdateVMStatusIfLifeTime(vmID uint64, lifeTime time.Time, status string) (bool, error) {
 	result := db.Model(&VM{}).Where("id = ? AND life_time = ?", vmID, lifeTime).Update("status", status)
 	if result.Error != nil {

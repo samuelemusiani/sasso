@@ -280,13 +280,15 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 
 	succeeded := outcome == restoreSucceeded
 	exceeds := realCores > int(v.Cores) || realRAM > v.RAM
-	differs := realCores != int(v.Cores) || realRAM != v.RAM
+	differs := realCores != int(v.Cores) || realRAM != v.RAM ||
+		(cClone.UserVMNames && vm.VirtualMachineConfig.Name != v.Name)
 
 	// After a failed restore the VM may have no disk: configureVMs can't
 	// complete such a VM, so it is set to 'pre-configuring' only when it has
 	// more resources than allowed.
 	if exceeds || (succeeded && differs) {
-		logger.Warn("VM resources differ from DB after restore", "vmid", vmID, "cores", realCores, "db_cores", v.Cores, "ram", realRAM, "db_ram", v.RAM, "restore_succeeded", succeeded)
+		logger.Warn("VM config differs from DB after restore", "vmid", vmID, "cores", realCores, "db_cores", v.Cores, "ram", realRAM, "db_ram", v.RAM,
+			"name", vm.VirtualMachineConfig.Name, "db_name", v.Name, "restore_succeeded", succeeded)
 
 		err = db.UpdateVMStatus(vmID, string(VMStatusPreConfiguring))
 		if err != nil {

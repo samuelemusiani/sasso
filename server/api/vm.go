@@ -400,6 +400,76 @@ func updateVMResources(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
+type updateVMNameRequest struct {
+	Name string `json:"name"`
+}
+
+func updateVMName(w http.ResponseWriter, r *http.Request) {
+	var request updateVMNameRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+
+		return
+	}
+
+	vm := mustGetVMFromContext(r)
+
+	if vm.OwnerType == "Group" {
+		role := mustGetUserRoleInGroupFromContext(r)
+		if role != "admin" && role != "owner" {
+			http.Error(w, "Permission denied", http.StatusForbidden)
+
+			return
+		}
+	}
+
+	userID := mustGetUserIDFromContext(r)
+
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
+
+	// A restore needs a stopped VM and would bring back the old name
+	bkRequests, err := db.GetBackupRequestsByVMIDStatusAndType(uint(vm.ID), "pending", "restore")
+	if err != nil {
+		logger.Error("Failed to check for pending backup requests", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to rename VM", http.StatusInternalServerError)
+
+		return
+	}
+
+	if len(bkRequests) > 0 {
+		http.Error(w, "Cannot rename VM with pending restore backup requests", http.StatusConflict)
+
+		return
+	}
+
+	m2 := getUserResourcesMutex(userID)
+
+	m2.Lock()
+	defer m2.Unlock()
+
+	err = proxmox.RenameVM(vm.ID, request.Name)
+	if err != nil {
+		switch {
+		case errors.Is(err, proxmox.ErrInvalidVMParam):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		case errors.Is(err, proxmox.ErrInvalidVMState):
+			http.Error(w, "The VM must be stopped to rename it", http.StatusConflict)
+		case errors.Is(err, proxmox.ErrVMNotFound):
+			http.Error(w, "VM not found", http.StatusNotFound)
+		default:
+			logger.Error("Failed to rename VM", "vmID", vm.ID, "error", err)
+			http.Error(w, "Failed to rename VM", http.StatusInternalServerError)
+		}
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
 type VMTemplate struct {
 	Name  string `json:"name"`
 	Ready bool   `json:"ready"`
