@@ -274,6 +274,13 @@ const disableDelete = computed(() => {
       </span>
     </div>
 
+    <div>
+      Upgrade Packages:
+      <span class="font-bold">
+        {{ $props.vm.upgrade_packages }}
+      </span>
+    </div>
+
     <div class="divider text-error my-4 font-bold">Danger Zone</div>
 
     <button

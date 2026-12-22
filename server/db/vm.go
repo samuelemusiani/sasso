@@ -29,6 +29,9 @@ type VM struct {
 	// applied to the VM in Proxmox, nil if none was applied.
 	SSHKeysApplied *string `gorm:"type:varchar(64)"`
 
+	// UpgradePackages makes cloud-init upgrade the packages of the VM
+	UpgradePackages bool `gorm:"not null"`
+
 	OwnerID   uint   `gorm:"not null;index"`
 	OwnerType string `gorm:"not null;index"`
 
@@ -95,6 +98,7 @@ type NewVMRequest struct {
 	Disk                 uint
 	LifeTime             time.Time
 	IncludeGlobalSSHKeys bool
+	UpgradePackages      bool
 	Template             string
 }
 
@@ -110,6 +114,7 @@ func vmFromNewVMRequest(req NewVMRequest, ownerID uint, ownerType string) VM {
 		Template:             req.Template,
 		LifeTime:             req.LifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		OwnerID:              ownerID,
 		OwnerType:            ownerType,
 	}

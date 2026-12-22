@@ -76,6 +76,7 @@ type VM struct {
 	Template             string    `json:"template"`
 	LifeTime             time.Time `json:"lifetime"`
 	IncludeGlobalSSHKeys bool      `json:"include_global_ssh_keys"`
+	UpgradePackages      bool      `json:"upgrade_packages"`
 	OwnerID              uint      `json:"-"`
 	OwnerType            string    `json:"-"`
 
@@ -94,6 +95,7 @@ type NewVMRequest struct {
 	Disk                 uint
 	LifeTime             uint
 	IncludeGlobalSSHKeys bool
+	UpgradePackages      bool
 	Template             string
 }
 
@@ -113,6 +115,7 @@ func convertDBVMToVM(dbVM *db.VM) *VM {
 		Template:             dbVM.Template,
 		LifeTime:             dbVM.LifeTime,
 		IncludeGlobalSSHKeys: dbVM.IncludeGlobalSSHKeys,
+		UpgradePackages:      dbVM.UpgradePackages,
 		OwnerID:              dbVM.OwnerID,
 		OwnerType:            dbVM.OwnerType,
 	}
@@ -400,6 +403,7 @@ func NewVM(ctx context.Context, ownerType OwnerType, ownerID uint, userID uint, 
 		Disk:                 req.Disk,
 		LifeTime:             lifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		Template:             req.Template,
 	}
 

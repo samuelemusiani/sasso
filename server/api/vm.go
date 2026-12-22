@@ -40,6 +40,7 @@ type newVMRequest struct {
 	// Number of months the VM should live
 	LifeTime             uint   `json:"lifetime"`
 	IncludeGlobalSSHKeys bool   `json:"include_global_ssh_keys"`
+	UpgradePackages      bool   `json:"upgrade_packages"`
 	Template             string `json:"template"`
 
 	GroupID *uint `json:"group_id,omitempty"`
@@ -68,6 +69,7 @@ func newVM(w http.ResponseWriter, r *http.Request) {
 		Disk:                 req.Disk,
 		LifeTime:             req.LifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		Template:             req.Template,
 	}
 

@@ -7,6 +7,7 @@ export interface VM {
   status: string
   lifetime: string
   include_global_ssh_keys: boolean
+  upgrade_packages: boolean
   notes: string
 
   group_id?: number

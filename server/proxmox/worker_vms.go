@@ -383,8 +383,8 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 }
 
 // This function configures VMs that are in the 'pre-configuring' status.
-// Configuration includes setting the name, the number of cores, RAM, disk size
-// and SSH keys
+// Configuration includes setting the name, the number of cores, RAM, disk size,
+// package upgrade and SSH keys
 func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 	if parentCtx.Err() != nil {
 		return
@@ -516,6 +516,17 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			})
 			if err != nil {
 				logger.Error("failed to resize disk on VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+		}
+
+		// Proxmox upgrades the packages if ciupgrade is not set
+		ciUpgrade := vm.VirtualMachineConfig.CIUpgrade
+		if (ciUpgrade == nil || bool(*ciUpgrade)) != v.UpgradePackages {
+			err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "ciupgrade", Value: new(gprox.IntOrBool(v.UpgradePackages))})
+			if err != nil {
+				logger.Error("failed to set package upgrade on VM", "vmid", v.ID, "err", err)
 
 				continue
 			}
