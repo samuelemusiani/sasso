@@ -182,6 +182,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 			Target:      cClone.TargetNode,
 			Name:        vmName,
 			Description: vmMarker(&v),
+			Pool:        cClone.Pool,
 		}
 
 		// Create the VM in Proxmox

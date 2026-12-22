@@ -292,14 +292,27 @@ func getProxmoxVM(parentCtx context.Context, node *proxmox.Node, vmid int) (*pro
 	return vm, nil
 }
 
-func getProxmoxBackupConfig(parentCtx context.Context, node *proxmox.Node, volid string) (*proxmox.VzdumpConfig, error) {
+// getProxmoxBackupConfig returns the options of the VM config in a backup.
+// go-proxmox's VzdumpExtractConfig only knows net0 to net9.
+func getProxmoxBackupConfig(parentCtx context.Context, node *proxmox.Node, volid string) (map[string]string, error) {
+	var raw string
+
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	config, err := node.VzdumpExtractConfig(ctx, volid)
+	err := client.Get(ctx, fmt.Sprintf("/nodes/%s/vzdump/extractconfig?volume=%s", node.Name, volid), &raw)
 
 	cancel()
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config of backup %s on node %s: %w", volid, node.Name, err)
+	}
+
+	config := make(map[string]string)
+
+	for line := range strings.Lines(raw) {
+		key, value, found := strings.Cut(line, ":")
+		if found {
+			config[key] = strings.TrimSpace(value)
+		}
 	}
 
 	return config, nil

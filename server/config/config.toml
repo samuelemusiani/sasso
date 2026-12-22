@@ -41,7 +41,7 @@ internal_secret = "change-me-to-a-random-value-of-at-least-32-bytes"
 url = "https://localhost:8006"
 insecure_skip_verify = true
 
-token_id = "root@pam!provolone"
+token_id = "sasso@pve!server"
 secret = "2630dda0-b730-4dc7-be14-0b3582c97224"
 
 templates = { "Debian 13" = 900900000 }
@@ -60,6 +60,10 @@ vmid_vm_digits = 2
 
 # Do a full clone or a linked clone
 full = true
+
+# Existing Proxmox pool where new VMs are added. The token needs its VM
+# permissions only on this pool. If empty, VMs are not added to a pool.
+pool = "sasso"
 
 # VM names on proxmox are the taken from the user. If false vms will be named
 # sasso-<id>

@@ -435,7 +435,7 @@ func RestoreBackup(parentCtx context.Context, userID uint, groupID *uint, vmID u
 		return 0, err
 	}
 
-	bkDisk, err := getSizeFromStorageString(bkConfig.SCSI0)
+	bkDisk, err := getSizeFromStorageString(bkConfig["scsi0"])
 	if err != nil {
 		logger.Error("failed to get disk size of backup", "VMID", vmID, "volid", volid, "error", err)
 
