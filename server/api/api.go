@@ -247,6 +247,7 @@ func vmRoutes(r chi.Router) {
 	r.Use(validateVMOwnership())
 
 	r.Get("/", getVM)
+	r.Patch("/", updateVM)
 	r.Delete("/", deleteVM)
 
 	r.Post("/start", changeVMState("start"))
@@ -276,7 +277,6 @@ func vmRoutes(r chi.Router) {
 
 	r.Patch("/lifetime", updateVMLifetime)
 	r.Patch("/resources", updateVMResources)
-	r.Patch("/name", updateVMName)
 }
 
 func groupRoutes(r chi.Router) {

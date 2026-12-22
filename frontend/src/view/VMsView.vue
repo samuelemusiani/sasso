@@ -429,7 +429,7 @@ const nonMemberGroups = computed(() => {
           <label for="upgrade_packages">Upgrade Packages</label>
           <BubbleAlert type="info" position="left">
             Update the system packages on the first boot. The VM starts up to date, but the first
-            boot takes longer. You can't change this after creating the VM.
+            boot takes longer. You can change this later while the VM is stopped.
           </BubbleAlert>
         </div>
       </div>

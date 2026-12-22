@@ -402,12 +402,14 @@ func updateVMResources(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusNoContent)
 }
 
-type updateVMNameRequest struct {
-	Name string `json:"name"`
+type updateVMRequest struct {
+	Name                 string `json:"name"`
+	IncludeGlobalSSHKeys bool   `json:"include_global_ssh_keys"`
+	UpgradePackages      bool   `json:"upgrade_packages"`
 }
 
-func updateVMName(w http.ResponseWriter, r *http.Request) {
-	var request updateVMNameRequest
+func updateVM(w http.ResponseWriter, r *http.Request) {
+	var request updateVMRequest
 	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
 		http.Error(w, "Invalid request body", http.StatusBadRequest)
 
@@ -432,17 +434,17 @@ func updateVMName(w http.ResponseWriter, r *http.Request) {
 	m.Lock()
 	defer m.Unlock()
 
-	// A restore needs a stopped VM and would bring back the old name
+	// A restore needs a stopped VM and would bring back the old values
 	bkRequests, err := db.GetBackupRequestsByVMIDStatusAndType(uint(vm.ID), "pending", "restore")
 	if err != nil {
 		logger.Error("Failed to check for pending backup requests", "vmID", vm.ID, "error", err)
-		http.Error(w, "Failed to rename VM", http.StatusInternalServerError)
+		http.Error(w, "Failed to update VM", http.StatusInternalServerError)
 
 		return
 	}
 
 	if len(bkRequests) > 0 {
-		http.Error(w, "Cannot rename VM with pending restore backup requests", http.StatusConflict)
+		http.Error(w, "Cannot update VM with pending restore backup requests", http.StatusConflict)
 
 		return
 	}
@@ -452,18 +454,18 @@ func updateVMName(w http.ResponseWriter, r *http.Request) {
 	m2.Lock()
 	defer m2.Unlock()
 
-	err = proxmox.RenameVM(vm.ID, request.Name)
+	err = proxmox.UpdateVM(vm.ID, request.Name, request.IncludeGlobalSSHKeys, request.UpgradePackages)
 	if err != nil {
 		switch {
 		case errors.Is(err, proxmox.ErrInvalidVMParam):
 			http.Error(w, err.Error(), http.StatusBadRequest)
 		case errors.Is(err, proxmox.ErrInvalidVMState):
-			http.Error(w, "The VM must be stopped to rename it", http.StatusConflict)
+			http.Error(w, "The VM must be stopped to edit it", http.StatusConflict)
 		case errors.Is(err, proxmox.ErrVMNotFound):
 			http.Error(w, "VM not found", http.StatusNotFound)
 		default:
-			logger.Error("Failed to rename VM", "vmID", vm.ID, "error", err)
-			http.Error(w, "Failed to rename VM", http.StatusInternalServerError)
+			logger.Error("Failed to update VM", "vmID", vm.ID, "error", err)
+			http.Error(w, "Failed to update VM", http.StatusInternalServerError)
 		}
 
 		return

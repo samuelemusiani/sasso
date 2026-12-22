@@ -90,7 +90,7 @@ import HelpPage from '@/components/help/HelpPage.vue'
         <b class="text-info">Upgrade Packages</b>: if enabled, the system packages are updated on
         the first boot. The VM starts up to date, but the first boot takes longer. The update can
         run again on the next boot if you rename the VM or change its SSH keys or interfaces. You
-        can't change this option after creating the VM.
+        can change this option in the VM details page while the VM is stopped.
       </p>
       <p>
         <b class="text-info">ID</b> it's a unique numeric identifier for the VM. It's useful for

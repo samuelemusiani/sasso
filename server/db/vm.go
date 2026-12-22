@@ -239,11 +239,16 @@ func UpdateVMStatusIfStatus(vmID uint64, fromStatus, status string) (bool, error
 	return result.RowsAffected == 1, nil
 }
 
-func RenameVMIfStatus(vmID uint64, fromStatus, name, status string) (bool, error) {
+func UpdateVMIfStatus(vmID uint64, fromStatus, name string, includeGlobalSSHKeys, upgradePackages bool, status string) (bool, error) {
 	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).
-		Updates(map[string]any{"name": name, "status": status})
+		Updates(map[string]any{
+			"name":                    name,
+			"include_global_ssh_keys": includeGlobalSSHKeys,
+			"upgrade_packages":        upgradePackages,
+			"status":                  status,
+		})
 	if result.Error != nil {
-		return false, fmt.Errorf("failed to rename VM: %w", result.Error)
+		return false, fmt.Errorf("failed to update VM: %w", result.Error)
 	}
 
 	return result.RowsAffected == 1, nil

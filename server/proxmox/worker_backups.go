@@ -310,9 +310,13 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 
 	realRAM := uint(vm.VirtualMachineConfig.Memory)
 
+	// Proxmox upgrades the packages if ciupgrade is not set
+	ciUpgrade := vm.VirtualMachineConfig.CIUpgrade
+	realUpgrade := ciUpgrade == nil || bool(*ciUpgrade)
+
 	succeeded := outcome == restoreSucceeded
 	exceeds := realCores > int(v.Cores) || realRAM > v.RAM
-	differs := realCores != int(v.Cores) || realRAM != v.RAM ||
+	differs := realCores != int(v.Cores) || realRAM != v.RAM || realUpgrade != v.UpgradePackages ||
 		(cClone.UserVMNames && vm.VirtualMachineConfig.Name != v.Name)
 
 	// After a failed restore the VM may have no disk: configureVMs can't
@@ -320,7 +324,7 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	// more resources than allowed.
 	if exceeds || (succeeded && differs) {
 		logger.Warn("VM config differs from DB after restore", "vmid", vmID, "cores", realCores, "db_cores", v.Cores, "ram", realRAM, "db_ram", v.RAM,
-			"name", vm.VirtualMachineConfig.Name, "db_name", v.Name, "restore_succeeded", succeeded)
+			"name", vm.VirtualMachineConfig.Name, "db_name", v.Name, "upgrade_packages", realUpgrade, "db_upgrade_packages", v.UpgradePackages, "restore_succeeded", succeeded)
 
 		err = db.UpdateVMStatus(vmID, string(VMStatusPreConfiguring))
 		if err != nil {
