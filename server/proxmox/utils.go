@@ -222,7 +222,8 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 	graceCtx, graceCancel := withCancelGrace(parentCtx, 70*time.Second, 15*time.Second)
 	defer graceCancel()
 
-	ctx, cancel := context.WithTimeout(graceCtx, 240*time.Second)
+	// Longer than the 240 polls, so that they always run out first
+	ctx, cancel := context.WithTimeout(graceCtx, 270*time.Second)
 	_, completed, err := t.WaitForCompleteStatus(ctx, 240, 1)
 
 	cancel()
