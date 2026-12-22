@@ -223,9 +223,15 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 	defer graceCancel()
 
 	ctx, cancel := context.WithTimeout(graceCtx, 240*time.Second)
-	isSuccessful, completed, err := t.WaitForCompleteStatus(ctx, 240, 1)
+	_, completed, err := t.WaitForCompleteStatus(ctx, 240, 1)
 
 	cancel()
+
+	if proxmox.IsTaskFailed(err) {
+		proxmoxTasks.WithLabelValues("failed").Inc()
+
+		return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
+	}
 
 	if err != nil {
 		return fmt.Errorf("error while waiting for Proxmox task completion: %w", err)
@@ -235,22 +241,16 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 		return waitForProxmoxTaskCompletion(parentCtx, t)
 	}
 
-	if isSuccessful {
-		proxmoxTasks.WithLabelValues("ok").Inc()
-
-		return nil
-	}
-
-	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
+	if t.Warnings > 0 {
 		proxmoxTasks.WithLabelValues("warnings").Inc()
 		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
 
 		return nil
 	}
 
-	proxmoxTasks.WithLabelValues("failed").Inc()
+	proxmoxTasks.WithLabelValues("ok").Inc()
 
-	return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
+	return nil
 }
 
 func getProxmoxCluster(parentCtx context.Context, client *proxmox.Client) (*proxmox.Cluster, error) {
@@ -355,19 +355,6 @@ func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config p
 
 		return task, nil
 	})
-}
-
-func getProxmoxStorage(parentCtx context.Context, node *proxmox.Node, storage string) (*proxmox.Storage, error) {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	s, err := node.Storage(ctx, storage)
-
-	cancel()
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get Proxmox storage %s on node %s: %w", storage, node.Name, err)
-	}
-
-	return s, nil
 }
 
 func getProxmoxStorageBackups(parentCtx context.Context, s *proxmox.Storage, vmid uint) ([]*proxmox.StorageContent, error) {

@@ -105,10 +105,7 @@ func applyBackupDelete(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		return errors.New("volid is nil")
 	}
 
-	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return fmt.Errorf("%w: failed to get Proxmox storage %s: %w", errRetry, cBackup.Storage, err)
-	}
+	storage := node.StorageRef(cBackup.Storage)
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	t, err := storage.DeleteContent(ctx, *r.Volid)
@@ -306,7 +303,11 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 		return fmt.Errorf("%w: %w", errRestoredNetsNotReconciled, err)
 	}
 
-	realCores := vm.VirtualMachineConfig.Cores
+	realCores := 0
+	if vm.VirtualMachineConfig.Cores != nil {
+		realCores = *vm.VirtualMachineConfig.Cores
+	}
+
 	realRAM := uint(vm.VirtualMachineConfig.Memory)
 
 	succeeded := outcome == restoreSucceeded
@@ -491,7 +492,7 @@ func applyBackupCreate(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		Storage:       cBackup.Storage,
 		VMID:          uint64(r.VMID),
 		Mode:          "snapshot",
-		Remove:        false,
+		Remove:        new(gprox.IntOrBool(false)),
 		Compress:      "zstd",
 		NotesTemplate: notes,
 	})

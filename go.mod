@@ -67,6 +67,6 @@ require (
 	google.golang.org/protobuf v1.36.12 // indirect
 )
 
-replace github.com/luthermonson/go-proxmox => github.com/samuelemusiani/go-proxmox v0.0.15
+replace github.com/luthermonson/go-proxmox => github.com/samuelemusiani/go-proxmox v0.0.16
 
 tool golang.org/x/tools/cmd/deadcode

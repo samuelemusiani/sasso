@@ -124,8 +124,8 @@ github.com/prometheus/procfs v0.23.0 h1:ad+S6FTkzwaMgacKLM5h6bNKExS+DMH0YiUwXItH
 github.com/prometheus/procfs v0.23.0/go.mod h1:3AVXO0FqLafyYFU/V/IQRZlC8Rgqz8Dm/x6pKLK+RIk=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec h1:W09IVJc94icq4NjY3clb7Lk8O1qJ8BdBEF8z0ibU0rE=
 github.com/remyoudompheng/bigfft v0.0.0-20230129092748-24d4a6f8daec/go.mod h1:qqbHyh8v60DhA7CoWK5oRCqLrMHRGoxYCSS9EjAz6Eo=
-github.com/samuelemusiani/go-proxmox v0.0.15 h1:2csl45fnZ4QPGz68o5kAwwET9dlNLM/vfYcf7uCrK0s=
-github.com/samuelemusiani/go-proxmox v0.0.15/go.mod h1:oyFgg2WwTEIF0rP6ppjiixOHa5ebK1p8OaRiFhvICBQ=
+github.com/samuelemusiani/go-proxmox v0.0.16 h1:oy+CoYCvXgDqU4/CSrKg9c7RnLkQHR68kgCnNkfuSLk=
+github.com/samuelemusiani/go-proxmox v0.0.16/go.mod h1:Q6ByFv9Zak9NvJwZJ36HMN5qwIZVj0isxf8u4YIk6lE=
 github.com/samuelemusiani/go-shorewall v0.0.8 h1:x8Rmrsbmm2d+cLKuJRTyMIVatgCdAto1y70CSPodNAI=
 github.com/samuelemusiani/go-shorewall v0.0.8/go.mod h1:O5dcRfHikJ7jQmQBTpPUibKiZkl2xQB/Pm+koGwcabk=
 github.com/seancfoley/bintree v1.4.0 h1:Voxh1yBkOMWTXR4dP/hOrLYVq/yVwxaRVPc6pIj3kME=

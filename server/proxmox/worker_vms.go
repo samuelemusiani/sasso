@@ -120,14 +120,6 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		usedVMIDs[r.VMID] = struct{}{}
 	}
 
-	// https://github.com/luthermonson/go-proxmox/issues/102
-	var optionFull uint8
-	if cClone.Full {
-		optionFull = 1
-	} else {
-		optionFull = 0
-	}
-
 	for _, v := range vms {
 		// avoid doing any operation if the context is canceled
 		if parentCtx.Err() != nil {
@@ -178,7 +170,7 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		}
 
 		cloningOptions := gprox.VirtualMachineCloneOptions{
-			Full:        optionFull,
+			Full:        gprox.IntOrBool(cClone.Full),
 			Target:      cClone.TargetNode,
 			Name:        vmName,
 			Description: vmMarker(&v),
@@ -310,7 +302,7 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		task, err := vm.Delete(ctx)
+		task, err := vm.Delete(ctx, nil)
 
 		cancel()
 
@@ -352,10 +344,7 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 		return err
 	}
 
-	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return err
-	}
+	storage := node.StorageRef(cBackup.Storage)
 
 	backups, err := getProxmoxStorageBackups(parentCtx, storage, uint(v.ID))
 	if err != nil {
@@ -369,7 +358,7 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 			continue
 		}
 
-		if bool(b.Protected) {
+		if bool(b.Protection) {
 			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 			_, err = storage.ChangeProtection(ctx, false, b.Volid)
 
@@ -477,7 +466,7 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 
 		logger.Debug("Configuring VM", "vmid", v.ID)
 
-		if vm.VirtualMachineConfig.Cores != int(v.Cores) {
+		if vm.VirtualMachineConfig.Cores == nil || *vm.VirtualMachineConfig.Cores != int(v.Cores) {
 			coresOption := gprox.VirtualMachineOption{
 				Name:  "cores",
 				Value: v.Cores,
@@ -561,7 +550,11 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 // pending changes) and the values the running VM uses, so the DB never counts
 // less than what runs.
 func syncVMResourcesFromProxmox(v *db.VM, vm *gprox.VirtualMachine) error {
-	cores := uint(max(vm.VirtualMachineConfig.Cores, vm.CPUs))
+	cores := uint(vm.CPUs)
+	if vm.VirtualMachineConfig.Cores != nil {
+		cores = max(cores, uint(*vm.VirtualMachineConfig.Cores))
+	}
+
 	ram := max(uint(vm.VirtualMachineConfig.Memory), uint(vm.MaxMem/(1024*1024)))
 	disk := v.Disk
 

@@ -87,8 +87,6 @@ func Init(proxmoxLogger *slog.Logger, c config.Proxmox) error {
 		proxmoxURL += "api2/json"
 	}
 
-	// go-proxmox's TermWebSocket and VNCWebSocket assert an *http.Transport
-	// and panic with this one.
 	httpClient := http.Client{
 		Transport: instrumentTransport(&http.Transport{
 			TLSClientConfig: &tls.Config{
