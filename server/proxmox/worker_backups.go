@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -104,10 +105,7 @@ func applyBackupDelete(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		return errors.New("volid is nil")
 	}
 
-	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return fmt.Errorf("%w: failed to get Proxmox storage %s: %w", errRetry, cBackup.Storage, err)
-	}
+	storage := node.StorageRef(cBackup.Storage)
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 	t, err := storage.DeleteContent(ctx, *r.Volid)
@@ -134,7 +132,7 @@ func applyBackupDelete(parentCtx context.Context, r *db.BackupRequest, node *gpr
 }
 
 func applyBackupRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) error {
-	v, err := validateRestore(parentCtx, r, node)
+	v, bkConfig, err := validateRestore(parentCtx, r, node)
 	if err != nil {
 		return err
 	}
@@ -149,6 +147,36 @@ func applyBackupRestore(parentCtx context.Context, r *db.BackupRequest, node *gp
 		{Name: "cores", Value: v.Cores},
 		{Name: "memory", Value: v.RAM},
 		{Name: "description", Value: vmMarker(v)},
+	}
+
+	ifaces, err := db.GetInterfacesByVMID(v.ID)
+	if err != nil {
+		return fmt.Errorf("%w: failed to get interfaces of VM %d: %w", errRetry, v.ID, err)
+	}
+
+	netNames, err := interfaceNetNames(ifaces)
+	if err != nil {
+		return fmt.Errorf("%w: %w", errRetry, err)
+	}
+
+	// Proxmox refuses the restore if the token can't use the bridge of a card,
+	// which includes any deleted VNet. The cards on a VNet the VM no longer
+	// uses are restored without bridge and reconcileRestoredNets removes them.
+	usableNets := slices.Collect(maps.Values(netNames))
+
+	for key, value := range bkConfig {
+		if !strings.HasPrefix(key, "net") {
+			continue
+		}
+
+		usable := slices.ContainsFunc(strings.Split(value, ","), func(part string) bool {
+			bridge, found := strings.CutPrefix(part, "bridge=")
+
+			return found && slices.Contains(usableNets, bridge)
+		})
+		if !usable {
+			options = append(options, gprox.VirtualMachineOption{Name: key, Value: "virtio"})
+		}
 	}
 
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
@@ -196,25 +224,25 @@ func applyBackupRestore(parentCtx context.Context, r *db.BackupRequest, node *gp
 	return nil
 }
 
-// validateRestore returns the VM to restore. Every error but a DB failure
-// fails the request instead of leaving it pending, as a pending restore
-// blocks start and stop of the VM.
-func validateRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) (*db.VM, error) {
+// validateRestore returns the VM to restore and the VM config in the backup.
+// Every error but a DB failure fails the request instead of leaving it
+// pending, as a pending restore blocks start and stop of the VM.
+func validateRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox.Node) (*db.VM, map[string]string, error) {
 	if r.Volid == nil {
-		return nil, errors.New("volid is nil")
+		return nil, nil, errors.New("volid is nil")
 	}
 
 	v, err := db.GetVMByID(uint64(r.VMID))
 	if errors.Is(err, db.ErrNotFound) {
-		return nil, errors.New("VM not found in DB")
+		return nil, nil, errors.New("VM not found in DB")
 	}
 
 	if err != nil {
-		return nil, fmt.Errorf("%w: failed to get VM from DB: %w", errRetry, err)
+		return nil, nil, fmt.Errorf("%w: failed to get VM from DB: %w", errRetry, err)
 	}
 
 	if v.Status != string(VMStatusStopped) || v.CreatedAt.After(r.CreatedAt) {
-		return nil, fmt.Errorf("VM is %s or was created after the request", v.Status)
+		return nil, nil, fmt.Errorf("VM is %s or was created after the request", v.Status)
 	}
 
 	// The restore recreates the disk at the size it had at backup time.
@@ -222,19 +250,19 @@ func validateRestore(parentCtx context.Context, r *db.BackupRequest, node *gprox
 	// have lowered the disk in the DB after the request was accepted.
 	bkConfig, err := getProxmoxBackupConfig(parentCtx, node, *r.Volid)
 	if err != nil {
-		return nil, fmt.Errorf("backup disk size unknown: %w", err)
+		return nil, nil, fmt.Errorf("backup disk size unknown: %w", err)
 	}
 
-	bkDisk, err := getSizeFromStorageString(bkConfig.SCSI0)
+	bkDisk, err := getSizeFromStorageString(bkConfig["scsi0"])
 	if err != nil {
-		return nil, fmt.Errorf("backup disk size unknown: %w", err)
+		return nil, nil, fmt.Errorf("backup disk size unknown: %w", err)
 	}
 
 	if bkDisk > v.Disk {
-		return nil, fmt.Errorf("backup disk (%d) is larger than VM disk (%d)", bkDisk, v.Disk)
+		return nil, nil, fmt.Errorf("backup disk (%d) is larger than VM disk (%d)", bkDisk, v.Disk)
 	}
 
-	return v, nil
+	return v, bkConfig, nil
 }
 
 // restoreOutcome tells reconcileVMAfterRestore whether the Proxmox restore
@@ -254,6 +282,12 @@ var errRestoredNetsNotReconciled = errors.New("network cards not reconciled afte
 // configureVMs applies the DB values. The disk is handled by
 // reconcileRestoredDisk.
 func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID uint64, outcome restoreOutcome) error {
+	// The restore replaced the SSH keys with those in the backup
+	err := db.UpdateVMSSHKeysApplied(vmID, nil)
+	if err != nil {
+		return err
+	}
+
 	vm, err := getProxmoxVM(parentCtx, node, int(vmID))
 	if err != nil {
 		return err
@@ -269,18 +303,28 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 		return fmt.Errorf("%w: %w", errRestoredNetsNotReconciled, err)
 	}
 
-	realCores := vm.VirtualMachineConfig.Cores
+	realCores := 0
+	if vm.VirtualMachineConfig.Cores != nil {
+		realCores = *vm.VirtualMachineConfig.Cores
+	}
+
 	realRAM := uint(vm.VirtualMachineConfig.Memory)
+
+	// Proxmox upgrades the packages if ciupgrade is not set
+	ciUpgrade := vm.VirtualMachineConfig.CIUpgrade
+	realUpgrade := ciUpgrade == nil || bool(*ciUpgrade)
 
 	succeeded := outcome == restoreSucceeded
 	exceeds := realCores > int(v.Cores) || realRAM > v.RAM
-	differs := realCores != int(v.Cores) || realRAM != v.RAM
+	differs := realCores != int(v.Cores) || realRAM != v.RAM || realUpgrade != v.UpgradePackages ||
+		(cClone.UserVMNames && vm.VirtualMachineConfig.Name != v.Name)
 
 	// After a failed restore the VM may have no disk: configureVMs can't
 	// complete such a VM, so it is set to 'pre-configuring' only when it has
 	// more resources than allowed.
 	if exceeds || (succeeded && differs) {
-		logger.Warn("VM resources differ from DB after restore", "vmid", vmID, "cores", realCores, "db_cores", v.Cores, "ram", realRAM, "db_ram", v.RAM, "restore_succeeded", succeeded)
+		logger.Warn("VM config differs from DB after restore", "vmid", vmID, "cores", realCores, "db_cores", v.Cores, "ram", realRAM, "db_ram", v.RAM,
+			"name", vm.VirtualMachineConfig.Name, "db_name", v.Name, "upgrade_packages", realUpgrade, "db_upgrade_packages", v.UpgradePackages, "restore_succeeded", succeeded)
 
 		err = db.UpdateVMStatus(vmID, string(VMStatusPreConfiguring))
 		if err != nil {
@@ -291,13 +335,8 @@ func reconcileVMAfterRestore(parentCtx context.Context, node *gprox.Node, vmID u
 	return reconcileRestoredDisk(vm, v, outcome)
 }
 
-// reconcileRestoredNets keeps only the cards that match a ready interface row
-func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, vmID uint64) error {
-	ifaces, err := db.GetInterfacesByVMID(vmID)
-	if err != nil {
-		return fmt.Errorf("failed to get interfaces of VM %d: %w", vmID, err)
-	}
-
+// interfaceNetNames maps the IDs of the VNets used by ifaces to their names.
+func interfaceNetNames(ifaces []db.Interface) (map[uint]string, error) {
 	netNames := make(map[uint]string)
 
 	for _, iface := range ifaces {
@@ -307,10 +346,25 @@ func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, 
 
 		n, err := db.GetNetByID(iface.VNetID)
 		if err != nil {
-			return fmt.Errorf("failed to get net %d: %w", iface.VNetID, err)
+			return nil, fmt.Errorf("failed to get net %d: %w", iface.VNetID, err)
 		}
 
 		netNames[iface.VNetID] = n.Name
+	}
+
+	return netNames, nil
+}
+
+// reconcileRestoredNets keeps only the cards that match a ready interface row
+func reconcileRestoredNets(parentCtx context.Context, vm *gprox.VirtualMachine, vmID uint64) error {
+	ifaces, err := db.GetInterfacesByVMID(vmID)
+	if err != nil {
+		return fmt.Errorf("failed to get interfaces of VM %d: %w", vmID, err)
+	}
+
+	netNames, err := interfaceNetNames(ifaces)
+	if err != nil {
+		return err
 	}
 
 	keptCards := make(map[string]bool)
@@ -442,7 +496,7 @@ func applyBackupCreate(parentCtx context.Context, r *db.BackupRequest, node *gpr
 		Storage:       cBackup.Storage,
 		VMID:          uint64(r.VMID),
 		Mode:          "snapshot",
-		Remove:        false,
+		Remove:        new(gprox.IntOrBool(false)),
 		Compress:      "zstd",
 		NotesTemplate: notes,
 	})

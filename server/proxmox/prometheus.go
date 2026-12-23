@@ -40,6 +40,12 @@ var (
 			Buckets: durationBuckets,
 		}, []string{"method", "code"})
 
+	proxmoxTasks = promauto.NewCounterVec(
+		prometheus.CounterOpts{
+			Name: "sasso_proxmox_tasks_total",
+			Help: "Total number of Proxmox tasks the server waited for, by result: ok, warnings or failed.",
+		}, []string{"result"})
+
 	proxmoxReachable = promauto.NewGauge(
 		prometheus.GaugeOpts{
 			Name: "sasso_proxmox_reachable",

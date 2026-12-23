@@ -134,7 +134,7 @@ func ListBackups(parentCtx context.Context, vmID uint64, since time.Time) ([]Bac
 		} else {
 			name = bkn.Name
 			notes = bkn.Notes
-			canDelete = bkn.SassoVerifier == BackupSassoString && !bool(item.Protected)
+			canDelete = bkn.SassoVerifier == BackupSassoString && !bool(item.Protection)
 		}
 
 		backups = append(backups, Backup{
@@ -143,7 +143,7 @@ func ListBackups(parentCtx context.Context, vmID uint64, since time.Time) ([]Bac
 			CanDelete: canDelete,
 			Name:      name,
 			Notes:     notes,
-			Protected: bool(item.Protected),
+			Protected: bool(item.Protection),
 		})
 	}
 
@@ -435,7 +435,7 @@ func RestoreBackup(parentCtx context.Context, userID uint, groupID *uint, vmID u
 		return 0, err
 	}
 
-	bkDisk, err := getSizeFromStorageString(bkConfig.SCSI0)
+	bkDisk, err := getSizeFromStorageString(bkConfig["scsi0"])
 	if err != nil {
 		logger.Error("failed to get disk size of backup", "VMID", vmID, "volid", volid, "error", err)
 
@@ -485,12 +485,7 @@ func fetchBackups(parentCtx context.Context, vmID uint64, since time.Time) (node
 		return nil, nil, err
 	}
 
-	s, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return nil, nil, err
-	}
-
-	mcontent, err := getProxmoxStorageBackups(parentCtx, s, uint(vmID))
+	mcontent, err := getProxmoxStorageBackups(parentCtx, node.StorageRef(cBackup.Storage), uint(vmID))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -531,7 +526,7 @@ func findVolid(parentCtx context.Context, vmID uint64, backupid string, since ti
 				continue
 			}
 
-			if action == volidActionDelete && (bkn.SassoVerifier != BackupSassoString || bool(item.Protected)) {
+			if action == volidActionDelete && (bkn.SassoVerifier != BackupSassoString || bool(item.Protection)) {
 				return "", ErrCantDeleteBackup
 			}
 
@@ -612,7 +607,7 @@ func ProtectBackup(parentCtx context.Context, vmID uint64, backupid string, sinc
 		count := 0
 
 		for _, i := range mcontent {
-			if bool(i.Protected) {
+			if bool(i.Protection) {
 				count++
 			}
 		}
@@ -638,13 +633,8 @@ func ProtectBackup(parentCtx context.Context, vmID uint64, backupid string, sinc
 		return false, ErrPendingBackupRequest
 	}
 
-	s, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return false, err
-	}
-
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	isSuccessful, err := s.ChangeProtection(ctx, protected, volid)
+	isSuccessful, err := node.StorageRef(cBackup.Storage).ChangeProtection(ctx, protected, volid)
 
 	cancel()
 

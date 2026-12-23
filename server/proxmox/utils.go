@@ -222,10 +222,17 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 	graceCtx, graceCancel := withCancelGrace(parentCtx, 70*time.Second, 15*time.Second)
 	defer graceCancel()
 
-	ctx, cancel := context.WithTimeout(graceCtx, 240*time.Second)
-	isSuccessful, completed, err := t.WaitForCompleteStatus(ctx, 240, 1)
+	// Longer than the 240 polls, so that they always run out first
+	ctx, cancel := context.WithTimeout(graceCtx, 270*time.Second)
+	_, completed, err := t.WaitForCompleteStatus(ctx, 240, 1)
 
 	cancel()
+
+	if proxmox.IsTaskFailed(err) {
+		proxmoxTasks.WithLabelValues("failed").Inc()
+
+		return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
+	}
 
 	if err != nil {
 		return fmt.Errorf("error while waiting for Proxmox task completion: %w", err)
@@ -235,17 +242,16 @@ func waitForProxmoxTaskCompletion(parentCtx context.Context, t *proxmox.Task) er
 		return waitForProxmoxTaskCompletion(parentCtx, t)
 	}
 
-	if isSuccessful {
-		return nil
-	}
-
-	if strings.HasPrefix(t.ExitStatus, "WARNINGS:") {
+	if t.Warnings > 0 {
+		proxmoxTasks.WithLabelValues("warnings").Inc()
 		logger.Warn("Proxmox task completed with warnings", "upid", t.UPID, "type", t.Type, "exit_status", t.ExitStatus)
 
 		return nil
 	}
 
-	return fmt.Errorf("%w: %s", ErrTaskFailed, t.ExitStatus)
+	proxmoxTasks.WithLabelValues("ok").Inc()
+
+	return nil
 }
 
 func getProxmoxCluster(parentCtx context.Context, client *proxmox.Client) (*proxmox.Cluster, error) {
@@ -287,14 +293,27 @@ func getProxmoxVM(parentCtx context.Context, node *proxmox.Node, vmid int) (*pro
 	return vm, nil
 }
 
-func getProxmoxBackupConfig(parentCtx context.Context, node *proxmox.Node, volid string) (*proxmox.VzdumpConfig, error) {
+// getProxmoxBackupConfig returns the options of the VM config in a backup.
+// go-proxmox's VzdumpExtractConfig only knows net0 to net9.
+func getProxmoxBackupConfig(parentCtx context.Context, node *proxmox.Node, volid string) (map[string]string, error) {
+	var raw string
+
 	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	config, err := node.VzdumpExtractConfig(ctx, volid)
+	err := client.Get(ctx, fmt.Sprintf("/nodes/%s/vzdump/extractconfig?volume=%s", node.Name, volid), &raw)
 
 	cancel()
 
 	if err != nil {
 		return nil, fmt.Errorf("failed to get config of backup %s on node %s: %w", volid, node.Name, err)
+	}
+
+	config := make(map[string]string)
+
+	for line := range strings.Lines(raw) {
+		key, value, found := strings.Cut(line, ":")
+		if found {
+			config[key] = strings.TrimSpace(value)
+		}
 	}
 
 	return config, nil
@@ -337,19 +356,6 @@ func configureVM(parentCtx context.Context, vm *proxmox.VirtualMachine, config p
 
 		return task, nil
 	})
-}
-
-func getProxmoxStorage(parentCtx context.Context, node *proxmox.Node, storage string) (*proxmox.Storage, error) {
-	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-	s, err := node.Storage(ctx, storage)
-
-	cancel()
-
-	if err != nil {
-		return nil, fmt.Errorf("failed to get Proxmox storage %s on node %s: %w", storage, node.Name, err)
-	}
-
-	return s, nil
 }
 
 func getProxmoxStorageBackups(parentCtx context.Context, s *proxmox.Storage, vmid uint) ([]*proxmox.StorageContent, error) {

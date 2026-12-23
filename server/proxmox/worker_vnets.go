@@ -68,7 +68,7 @@ func createVNets(parentCtx context.Context, cluster *gprox.Cluster) {
 			Name:      v.Name,
 			Zone:      cNetwork.SDNZone,
 			Tag:       v.Tag,
-			VlanAware: v.VlanAware,
+			VlanAware: gprox.IntOrBool(v.VlanAware),
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)

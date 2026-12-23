@@ -60,6 +60,7 @@ type ProxmoxClone struct {
 	Full           bool   `toml:"full"`
 	UserVMNames    bool   `toml:"user_vm_names"`
 	EnableFirewall bool   `toml:"enable_firewall"`
+	Pool           string `toml:"pool"`
 
 	MTU ProxmoxCloneMTU `toml:"mtu"`
 }

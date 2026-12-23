@@ -46,3 +46,6 @@ Before committing, run `go build ./...`, `go vet ./...`,
 
 - One line in Conventional Commits style, e.g. `fix(server): ...`, naming
   exactly what changed (function, handler or area). No body.
+- Never stage files: staging marks what the owner has reviewed. Stop with your
+  changes unstaged and propose the commit message. A commit includes only what
+  the owner staged.

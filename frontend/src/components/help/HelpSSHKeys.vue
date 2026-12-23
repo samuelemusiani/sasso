@@ -47,11 +47,10 @@ import HelpPage from '@/components/help/HelpPage.vue'
 
     <HelpParagraph>
       <template #title> Distribution to VMs </template>
+      <p>New SSH keys reach a VM at its next full start.</p>
       <p>
-        After adding or deleting an SSH key, the changes will be automatically applied to all your
-        VMs. <b>ONLY STOPPED VMs</b> will be affected by the changes immediately. If you have a
-        running VM, it will not receive the new SSH keys and will still have access to the deleted
-        SSH keys until you restart it.
+        Deleting an SSH key does not remove it from the VMs that already have it: delete it from
+        <b>~/.ssh/authorized_keys</b> inside each VM.
       </p>
       <p>
         After modifying your SSH keys, already accesed VMs will probably display an error like this:

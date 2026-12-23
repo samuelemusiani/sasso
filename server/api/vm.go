@@ -40,6 +40,7 @@ type newVMRequest struct {
 	// Number of months the VM should live
 	LifeTime             uint   `json:"lifetime"`
 	IncludeGlobalSSHKeys bool   `json:"include_global_ssh_keys"`
+	UpgradePackages      bool   `json:"upgrade_packages"`
 	Template             string `json:"template"`
 
 	GroupID *uint `json:"group_id,omitempty"`
@@ -68,6 +69,7 @@ func newVM(w http.ResponseWriter, r *http.Request) {
 		Disk:                 req.Disk,
 		LifeTime:             req.LifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		Template:             req.Template,
 	}
 
@@ -393,6 +395,78 @@ func updateVMResources(w http.ResponseWriter, r *http.Request) {
 
 		logger.Error("Failed to update VM resources", "vmID", vmid, "error", err)
 		http.Error(w, "Failed to update VM resources", http.StatusInternalServerError)
+
+		return
+	}
+
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type updateVMRequest struct {
+	Name                 string `json:"name"`
+	IncludeGlobalSSHKeys bool   `json:"include_global_ssh_keys"`
+	UpgradePackages      bool   `json:"upgrade_packages"`
+}
+
+func updateVM(w http.ResponseWriter, r *http.Request) {
+	var request updateVMRequest
+	if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
+		http.Error(w, "Invalid request body", http.StatusBadRequest)
+
+		return
+	}
+
+	vm := mustGetVMFromContext(r)
+
+	if vm.OwnerType == "Group" {
+		role := mustGetUserRoleInGroupFromContext(r)
+		if role != "admin" && role != "owner" {
+			http.Error(w, "Permission denied", http.StatusForbidden)
+
+			return
+		}
+	}
+
+	userID := mustGetUserIDFromContext(r)
+
+	m := getVMMutex(uint(vm.ID))
+
+	m.Lock()
+	defer m.Unlock()
+
+	// A restore needs a stopped VM and would bring back the old values
+	bkRequests, err := db.GetBackupRequestsByVMIDStatusAndType(uint(vm.ID), "pending", "restore")
+	if err != nil {
+		logger.Error("Failed to check for pending backup requests", "vmID", vm.ID, "error", err)
+		http.Error(w, "Failed to update VM", http.StatusInternalServerError)
+
+		return
+	}
+
+	if len(bkRequests) > 0 {
+		http.Error(w, "Cannot update VM with pending restore backup requests", http.StatusConflict)
+
+		return
+	}
+
+	m2 := getUserResourcesMutex(userID)
+
+	m2.Lock()
+	defer m2.Unlock()
+
+	err = proxmox.UpdateVM(vm.ID, request.Name, request.IncludeGlobalSSHKeys, request.UpgradePackages)
+	if err != nil {
+		switch {
+		case errors.Is(err, proxmox.ErrInvalidVMParam):
+			http.Error(w, err.Error(), http.StatusBadRequest)
+		case errors.Is(err, proxmox.ErrInvalidVMState):
+			http.Error(w, "The VM must be stopped to edit it", http.StatusConflict)
+		case errors.Is(err, proxmox.ErrVMNotFound):
+			http.Error(w, "VM not found", http.StatusNotFound)
+		default:
+			logger.Error("Failed to update VM", "vmID", vm.ID, "error", err)
+			http.Error(w, "Failed to update VM", http.StatusInternalServerError)
+		}
 
 		return
 	}

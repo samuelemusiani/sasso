@@ -1,7 +1,9 @@
 package proxmox
 
 import (
+	"cmp"
 	"context"
+	"crypto/sha256"
 	"errors"
 	"fmt"
 	"net/url"
@@ -28,10 +30,17 @@ var (
 	// unknown instead of being cloned again.
 	vmCloneFailures = make(map[uint64]int)
 
-	lastConfigureSSHKeysTime time.Time
+	// ID of the VM whose SSH keys configureSSHKeys checked last in Proxmox
+	sshKeysCheckCursor uint64
 )
 
-const maxCloneAttempts = 3
+const (
+	maxCloneAttempts = 3
+
+	// VMs whose SSH keys configureSSHKeys checks in Proxmox every cycle even
+	// if they did not change in the DB, to undo changes made outside Sasso
+	sshKeysChecksPerCycle = 2
+)
 
 func vmMarker(v *db.VM) string {
 	return fmt.Sprintf("sasso-%d-%d", v.ID, v.CreatedAt.UnixMicro())
@@ -58,24 +67,8 @@ func setDBVMStatus(id uint64, s VMStatus) {
 	}
 }
 
-// notifyVMOwner sends a notification about v to the user that owns it, or to
-// every member of the group that owns it.
-func notifyVMOwner(v *db.VM, toUser, toGroup func(ownerID uint, vmName string) error) error {
-	if v.OwnerType == "Group" {
-		return toGroup(v.OwnerID, v.Name)
-	}
-
-	return toUser(v.OwnerID, v.Name)
-}
-
 func notifyVMStatusUpdate(v *db.VM, status string) {
-	err := notifyVMOwner(v,
-		func(id uint, name string) error {
-			return notify.SendVMStatusUpdateNotification(id, name, status)
-		},
-		func(id uint, name string) error {
-			return notify.SendVMStatusUpdateNotificationToGroup(id, name, status)
-		})
+	err := notify.SendVMStatusUpdateNotification(v, status)
 	if err != nil {
 		logger.Error("failed to send VM status update notification", "vmid", v.ID, "new_status", status, "err", err)
 	}
@@ -125,14 +118,6 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 	usedVMIDs := make(map[uint64]struct{}, len(resources))
 	for _, r := range resources {
 		usedVMIDs[r.VMID] = struct{}{}
-	}
-
-	// https://github.com/luthermonson/go-proxmox/issues/102
-	var optionFull uint8
-	if cClone.Full {
-		optionFull = 1
-	} else {
-		optionFull = 0
 	}
 
 	for _, v := range vms {
@@ -185,10 +170,11 @@ func createVMs(parentCtx context.Context, cluster *gprox.Cluster) {
 		}
 
 		cloningOptions := gprox.VirtualMachineCloneOptions{
-			Full:        optionFull,
+			Full:        gprox.IntOrBool(cClone.Full),
 			Target:      cClone.TargetNode,
 			Name:        vmName,
 			Description: vmMarker(&v),
+			Pool:        cClone.Pool,
 		}
 
 		// Create the VM in Proxmox
@@ -316,7 +302,7 @@ func deleteVMs(parentCtx context.Context, vmsLocation map[uint64]string) {
 		}
 
 		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		task, err := vm.Delete(ctx)
+		task, err := vm.Delete(ctx, nil)
 
 		cancel()
 
@@ -358,10 +344,7 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 		return err
 	}
 
-	storage, err := getProxmoxStorage(parentCtx, node, cBackup.Storage)
-	if err != nil {
-		return err
-	}
+	storage := node.StorageRef(cBackup.Storage)
 
 	backups, err := getProxmoxStorageBackups(parentCtx, storage, uint(v.ID))
 	if err != nil {
@@ -375,7 +358,7 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 			continue
 		}
 
-		if bool(b.Protected) {
+		if bool(b.Protection) {
 			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
 			_, err = storage.ChangeProtection(ctx, false, b.Volid)
 
@@ -400,7 +383,8 @@ func deleteVMUserBackups(parentCtx context.Context, nodeName string, v *db.VM) e
 }
 
 // This function configures VMs that are in the 'pre-configuring' status.
-// Configuration includes setting the number of cores, RAM and disk size
+// Configuration includes setting the name, the number of cores, RAM, disk size,
+// package upgrade and SSH keys
 func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 	if parentCtx.Err() != nil {
 		return
@@ -435,6 +419,27 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
+		if cClone.UserVMNames && vm.VirtualMachineConfig.Name != v.Name {
+			err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "name", Value: v.Name})
+			if err != nil {
+				logger.Error("failed to set name on VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+
+			// The name is the hostname given by cloud-init
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			err = vm.RegenerateCloudInitImage(ctx)
+
+			cancel()
+
+			if err != nil {
+				logger.Error("failed to regenerate cloud-init image of VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+		}
+
 		// Proxmox applies a change to cores or memory of a running VM only at
 		// the next cold start. Resizes are accepted only for stopped VMs
 		if vm.Status != string(VMStatusStopped) {
@@ -461,7 +466,7 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 
 		logger.Debug("Configuring VM", "vmid", v.ID)
 
-		if vm.VirtualMachineConfig.Cores != int(v.Cores) {
+		if vm.VirtualMachineConfig.Cores == nil || *vm.VirtualMachineConfig.Cores != int(v.Cores) {
 			coresOption := gprox.VirtualMachineOption{
 				Name:  "cores",
 				Value: v.Cores,
@@ -516,6 +521,32 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 			}
 		}
 
+		// Proxmox upgrades the packages if ciupgrade is not set
+		ciUpgrade := vm.VirtualMachineConfig.CIUpgrade
+		if (ciUpgrade == nil || bool(*ciUpgrade)) != v.UpgradePackages {
+			err = configureVM(parentCtx, vm, gprox.VirtualMachineOption{Name: "ciupgrade", Value: new(gprox.IntOrBool(v.UpgradePackages))})
+			if err != nil {
+				logger.Error("failed to set package upgrade on VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+		}
+
+		// The keys are applied before the VM can be started
+		keys, hash, err := vmSSHKeys(&v)
+		if err != nil {
+			logger.Error("failed to get SSH keys of VM", "vmid", v.ID, "err", err)
+
+			continue
+		}
+
+		err = applySSHKeys(parentCtx, vm, &v, keys, hash)
+		if err != nil {
+			logger.Error("failed to apply SSH keys to VM", "vmid", v.ID, "err", err)
+
+			continue
+		}
+
 		// A VM reaches this point only if Proxmox reports it stopped
 		setDBVMStatus(v.ID, VMStatusStopped)
 
@@ -530,7 +561,11 @@ func configureVMs(parentCtx context.Context, vmNodes map[uint64]string) {
 // pending changes) and the values the running VM uses, so the DB never counts
 // less than what runs.
 func syncVMResourcesFromProxmox(v *db.VM, vm *gprox.VirtualMachine) error {
-	cores := uint(max(vm.VirtualMachineConfig.Cores, vm.CPUs))
+	cores := uint(vm.CPUs)
+	if vm.VirtualMachineConfig.Cores != nil {
+		cores = max(cores, uint(*vm.VirtualMachineConfig.Cores))
+	}
+
 	ram := max(uint(vm.VirtualMachineConfig.Memory), uint(vm.MaxMem/(1024*1024)))
 	disk := v.Disk
 
@@ -864,6 +899,10 @@ func updateVMsConfiguring() {
 	}
 }
 
+// configureSSHKeys applies the SSH keys to the VMs whose keys in the DB differ
+// from those last applied. It also compares with Proxmox the keys of
+// sshKeysChecksPerCycle VMs per cycle, going through all the VMs in turn, to
+// undo changes made outside Sasso.
 func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 	if parentCtx.Err() != nil {
 		return
@@ -880,7 +919,67 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 		return
 	}
 
-	for _, v := range vms {
+	slices.SortFunc(vms, func(a, b db.VM) int { return cmp.Compare(a.ID, b.ID) })
+
+	start := max(slices.IndexFunc(vms, func(v db.VM) bool { return v.ID > sshKeysCheckCursor }), 0)
+
+	for i := range vms {
+		if parentCtx.Err() != nil {
+			return
+		}
+
+		v := &vms[(start+i)%len(vms)]
+
+		check := i < sshKeysChecksPerCycle
+		if check {
+			sshKeysCheckCursor = v.ID
+		}
+
+		keys, hash, err := vmSSHKeys(v)
+		if err != nil {
+			logger.Error("failed to get SSH keys of VM", "vmid", v.ID, "err", err)
+
+			continue
+		}
+
+		if v.SSHKeysApplied != nil && *v.SSHKeysApplied == hash {
+			if !check {
+				continue
+			}
+
+			nodeName, ok := vmNodes[v.ID]
+			if !ok {
+				logger.Error("Can't check SSH keys of VM, VM not found on cluster resources", "vmid", v.ID)
+
+				continue
+			}
+
+			var config gprox.VirtualMachineConfig
+
+			ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+			err = client.Get(ctx, fmt.Sprintf("/nodes/%s/qemu/%d/config", nodeName, v.ID), &config)
+
+			cancel()
+
+			if err != nil {
+				logger.Error("failed to get config of VM", "vmid", v.ID, "err", err)
+
+				continue
+			}
+
+			if config.SSHKeys == keys {
+				continue
+			}
+
+			logger.Warn("SSH keys of VM changed in Proxmox, applying them again", "vmid", v.ID)
+
+			// A failed apply is then retried every cycle, not at the next check
+			err = db.UpdateVMSSHKeysApplied(v.ID, nil)
+			if err != nil {
+				logger.Error("failed to reset applied SSH keys of VM", "vmid", v.ID, "err", err)
+			}
+		}
+
 		vm, err := resolveVM(parentCtx, vmNodes, v.ID)
 		if err != nil {
 			logger.Error("Can't configure SSH keys of VM", "vmid", v.ID, "err", err)
@@ -888,72 +987,87 @@ func configureSSHKeys(parentCtx context.Context, vmNodes map[uint64]string) {
 			continue
 		}
 
-		var sshKeys []db.SSHKey
-		if v.OwnerType == "Group" {
-			sshKeys, err = db.GetSSHKeysByGroupID(v.OwnerID)
-		} else {
-			sshKeys, err = db.GetSSHKeysByUserID(v.OwnerID)
-		}
-
+		err = applySSHKeys(parentCtx, vm, v, keys, hash)
 		if err != nil {
-			logger.Error("failed to get SSH keys for user", "vmid", v.ID, "ownerID", v.OwnerID, "ownerType", v.OwnerType, "err", err)
-
-			continue
+			logger.Error("failed to apply SSH keys to VM", "vmid", v.ID, "err", err)
 		}
+	}
+}
 
-		if v.IncludeGlobalSSHKeys {
-			globalKeys, err := db.GetGlobalSSHKeys()
-			if err != nil {
-				logger.Error("failed to get global SSH keys", "vmid", v.ID, "err ", err)
+// vmSSHKeys returns the cloud-init sshkeys value that v must have, encoded as
+// Proxmox stores it, and its SHA-256.
+func vmSSHKeys(v *db.VM) (keys, hash string, err error) {
+	var sshKeys []db.SSHKey
 
-				continue
-			}
+	if v.OwnerType == "Group" {
+		sshKeys, err = db.GetSSHKeysByGroupID(v.OwnerID)
+	} else {
+		sshKeys, err = db.GetSSHKeysByUserID(v.OwnerID)
+	}
 
-			sshKeys = append(sshKeys, globalKeys...)
-		}
+	if err != nil {
+		return "", "", err
+	}
 
-		var keys strings.Builder
-		for i := range sshKeys {
-			_, _ = keys.WriteString(sshKeys[i].Key + "\n")
-		}
-
-		cloudInitKeys := strings.ReplaceAll(url.QueryEscape(keys.String()), "+", "%20")
-
-		if vm.VirtualMachineConfig.SSHKeys == cloudInitKeys {
-			continue
-		}
-
-		sshOption := gprox.VirtualMachineOption{
-			Name:  "sshkeys",
-			Value: cloudInitKeys,
-		}
-		if cloudInitKeys == "" {
-			sshOption = gprox.VirtualMachineOption{Name: "delete", Value: "sshkeys"}
-		}
-
-		err = configureVM(parentCtx, vm, sshOption)
+	if v.IncludeGlobalSSHKeys {
+		globalKeys, err := db.GetGlobalSSHKeys()
 		if err != nil {
-			logger.Error("failed to set ssh keys on VM", "vmid", v.ID, "err", err)
-
-			continue
+			return "", "", err
 		}
 
-		ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
-		err = vm.RegenerateCloudInitImage(ctx)
+		sshKeys = append(sshKeys, globalKeys...)
+	}
 
-		cancel()
+	var b strings.Builder
+	for i := range sshKeys {
+		_, _ = b.WriteString(sshKeys[i].Key + "\n")
+	}
 
+	keys = strings.ReplaceAll(url.QueryEscape(b.String()), "+", "%20")
+
+	return keys, fmt.Sprintf("%x", sha256.Sum256([]byte(keys))), nil
+}
+
+// applySSHKeys sets keys in the cloud-init config of vm, regenerates its
+// cloud-init image and records hash as applied to v.
+func applySSHKeys(parentCtx context.Context, vm *gprox.VirtualMachine, v *db.VM, keys, hash string) error {
+	changed := v.SSHKeysApplied == nil || *v.SSHKeysApplied != hash
+	if !changed && vm.VirtualMachineConfig.SSHKeys == keys {
+		return nil
+	}
+
+	if vm.VirtualMachineConfig.SSHKeys != keys {
+		option := gprox.VirtualMachineOption{Name: "sshkeys", Value: keys}
+		if keys == "" {
+			option = gprox.VirtualMachineOption{Name: "delete", Value: "sshkeys"}
+		}
+
+		err := configureVM(parentCtx, vm, option)
 		if err != nil {
-			logger.Error("failed to regenerate cloud init image on VM", "vmid", v.ID, "err", err)
-		}
-
-		if v.OwnerType == "Group" && lastConfigureSSHKeysTime.After(v.CreatedAt) {
-			err = notify.SendSSHKeysChangedOnVMToGroup(v.OwnerID, v.Name)
-			if err != nil {
-				logger.Error("failed to send SSH keys changed notification to group", "vmid", v.ID, "err", err)
-			}
+			return fmt.Errorf("failed to set SSH keys: %w", err)
 		}
 	}
 
-	lastConfigureSSHKeysTime = time.Now()
+	ctx, cancel := context.WithTimeout(parentCtx, 10*time.Second)
+	err := vm.RegenerateCloudInitImage(ctx)
+
+	cancel()
+
+	if err != nil {
+		return fmt.Errorf("failed to regenerate cloud-init image: %w", err)
+	}
+
+	err = db.UpdateVMSSHKeysApplied(v.ID, &hash)
+	if err != nil {
+		return err
+	}
+
+	if changed && v.SSHKeysApplied != nil && v.OwnerType == "Group" {
+		err = notify.SendSSHKeysChangedOnVMNotification(v)
+		if err != nil {
+			logger.Error("failed to send SSH keys changed notification to group", "vmid", v.ID, "err", err)
+		}
+	}
+
+	return nil
 }

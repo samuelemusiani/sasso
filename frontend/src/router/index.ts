@@ -60,6 +60,7 @@ const routes: RouteRecordRaw[] = [
     path: '/',
     component: SidebarView,
     redirect: '/home',
+    meta: { requiresAuth: true },
     children: [
       { path: '/home', component: HomeView, meta: { helpComponent: HelpHome } },
       {
@@ -230,4 +231,19 @@ const routes: RouteRecordRaw[] = [
   },
 ]
 
-export default createRouter({ history: createWebHistory(import.meta.env.BASE_URL), routes })
+const router = createRouter({ history: createWebHistory(import.meta.env.BASE_URL), routes })
+
+function hasValidToken() {
+  const payload = localStorage.getItem('jwt_token')?.split('.')[1]
+  if (!payload) return false
+  const { exp } = JSON.parse(atob(payload.replace(/-/g, '+').replace(/_/g, '/')))
+  return exp * 1000 > Date.now()
+}
+
+router.beforeEach((to) => {
+  if (to.meta.requiresAuth && !hasValidToken()) {
+    return { path: '/login', query: { next: to.fullPath } }
+  }
+})
+
+export default router

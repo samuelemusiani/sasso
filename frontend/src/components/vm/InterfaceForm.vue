@@ -342,7 +342,7 @@ onMounted(() => {
     @close="$emit('cancel')"
   >
     <h2 class="text-xl">{{ editing ? 'Edit' : 'Add' }} Interface</h2>
-    <form @submit.prevent="handleSubmit" class="space-y-4">
+    <div class="space-y-4">
       <div>
         <label for="net" class="block text-sm font-medium">Network</label>
         <select id="net" v-model="form.vnet_id" class="select w-full rounded-lg">
@@ -401,6 +401,6 @@ onMounted(() => {
           <input type="text" id="gateway" v-model="form.gateway" />
         </label>
       </div>
-    </form>
+    </div>
   </CreateNew>
 </template>

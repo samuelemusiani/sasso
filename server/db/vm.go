@@ -25,6 +25,12 @@ type VM struct {
 	LifeTime time.Time `gorm:"not null"`
 
 	IncludeGlobalSSHKeys bool `gorm:"not null"`
+	// SSHKeysApplied is the SHA-256 of the cloud-init sshkeys value last
+	// applied to the VM in Proxmox, nil if none was applied.
+	SSHKeysApplied *string `gorm:"type:varchar(64)"`
+
+	// UpgradePackages makes cloud-init upgrade the packages of the VM
+	UpgradePackages bool `gorm:"not null"`
 
 	OwnerID   uint   `gorm:"not null;index"`
 	OwnerType string `gorm:"not null;index"`
@@ -92,6 +98,7 @@ type NewVMRequest struct {
 	Disk                 uint
 	LifeTime             time.Time
 	IncludeGlobalSSHKeys bool
+	UpgradePackages      bool
 	Template             string
 }
 
@@ -107,6 +114,7 @@ func vmFromNewVMRequest(req NewVMRequest, ownerID uint, ownerType string) VM {
 		Template:             req.Template,
 		LifeTime:             req.LifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		OwnerID:              ownerID,
 		OwnerType:            ownerType,
 	}
@@ -213,10 +221,34 @@ func UpdateVMStatus(vmID uint64, status string) error {
 	return nil
 }
 
+func UpdateVMSSHKeysApplied(vmID uint64, hash *string) error {
+	err := db.Model(&VM{ID: vmID}).UpdateColumn("ssh_keys_applied", hash).Error
+	if err != nil {
+		return fmt.Errorf("failed to update applied SSH keys of VM: %w", err)
+	}
+
+	return nil
+}
+
 func UpdateVMStatusIfStatus(vmID uint64, fromStatus, status string) (bool, error) {
 	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).Update("status", status)
 	if result.Error != nil {
 		return false, fmt.Errorf("failed to update VM status: %w", result.Error)
+	}
+
+	return result.RowsAffected == 1, nil
+}
+
+func UpdateVMIfStatus(vmID uint64, fromStatus, name string, includeGlobalSSHKeys, upgradePackages bool, status string) (bool, error) {
+	result := db.Model(&VM{}).Where("id = ? AND status = ?", vmID, fromStatus).
+		Updates(map[string]any{
+			"name":                    name,
+			"include_global_ssh_keys": includeGlobalSSHKeys,
+			"upgrade_packages":        upgradePackages,
+			"status":                  status,
+		})
+	if result.Error != nil {
+		return false, fmt.Errorf("failed to update VM: %w", result.Error)
 	}
 
 	return result.RowsAffected == 1, nil

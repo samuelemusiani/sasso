@@ -29,6 +29,7 @@ const template = ref('')
 const lifetime = ref(1)
 const notes = ref('')
 const include_global_ssh_keys = ref(true)
+const upgrade_packages = ref(true)
 const newVMGroupId = ref<number>(-1)
 const error = ref('')
 
@@ -138,6 +139,7 @@ interface VMCreationBody {
   template: string
   lifetime: number
   include_global_ssh_keys: boolean
+  upgrade_packages: boolean
   notes: string
   group_id?: number
 }
@@ -151,6 +153,7 @@ async function createVM() {
     template: template.value,
     lifetime: lifetime.value,
     include_global_ssh_keys: include_global_ssh_keys.value,
+    upgrade_packages: upgrade_packages.value,
     notes: notes.value,
   }
 
@@ -176,6 +179,7 @@ async function createVM() {
       lifetime.value = 1
       notes.value = ''
       include_global_ssh_keys.value = true
+      upgrade_packages.value = true
       error.value = ''
       newVMGroupId.value = -1
 
@@ -413,6 +417,19 @@ const nonMemberGroups = computed(() => {
           <BubbleAlert type="info">
             Including the global SSH keys will allow for better troubleshooting if something is not
             working.
+          </BubbleAlert>
+        </div>
+        <div class="flex items-center gap-2">
+          <input
+            type="checkbox"
+            id="upgrade_packages"
+            v-model="upgrade_packages"
+            class="checkbox checkbox-primary"
+          />
+          <label for="upgrade_packages">Upgrade Packages</label>
+          <BubbleAlert type="info" position="left">
+            Update the system packages on the first boot. The VM starts up to date, but the first
+            boot takes longer. You can change this later while the VM is stopped.
           </BubbleAlert>
         </div>
       </div>

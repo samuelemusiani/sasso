@@ -76,6 +76,7 @@ type VM struct {
 	Template             string    `json:"template"`
 	LifeTime             time.Time `json:"lifetime"`
 	IncludeGlobalSSHKeys bool      `json:"include_global_ssh_keys"`
+	UpgradePackages      bool      `json:"upgrade_packages"`
 	OwnerID              uint      `json:"-"`
 	OwnerType            string    `json:"-"`
 
@@ -94,6 +95,7 @@ type NewVMRequest struct {
 	Disk                 uint
 	LifeTime             uint
 	IncludeGlobalSSHKeys bool
+	UpgradePackages      bool
 	Template             string
 }
 
@@ -113,6 +115,7 @@ func convertDBVMToVM(dbVM *db.VM) *VM {
 		Template:             dbVM.Template,
 		LifeTime:             dbVM.LifeTime,
 		IncludeGlobalSSHKeys: dbVM.IncludeGlobalSSHKeys,
+		UpgradePackages:      dbVM.UpgradePackages,
 		OwnerID:              dbVM.OwnerID,
 		OwnerType:            dbVM.OwnerType,
 	}
@@ -400,6 +403,7 @@ func NewVM(ctx context.Context, ownerType OwnerType, ownerID uint, userID uint, 
 		Disk:                 req.Disk,
 		LifeTime:             lifeTime,
 		IncludeGlobalSSHKeys: req.IncludeGlobalSSHKeys,
+		UpgradePackages:      req.UpgradePackages,
 		Template:             req.Template,
 	}
 
@@ -901,6 +905,64 @@ func UpdateVMLifetime(vmid uint64, extendBy uint) error {
 		}
 
 		return fmt.Errorf("failed to update VM lifetime in database: %w", err)
+	}
+
+	return nil
+}
+
+// UpdateVM sets the name and the cloud-init options of a stopped VM and sets it
+// to pre-configuring, so the worker applies them in Proxmox before the VM can
+// be started.
+func UpdateVM(vmid uint64, name string, includeGlobalSSHKeys, upgradePackages bool) error {
+	if !vmNameRegex.MatchString(name) || len(name) > 16 {
+		return errors.Join(ErrInvalidVMParam, errors.New("invalid name"))
+	}
+
+	vm, err := db.GetVMByID(vmid)
+	if err != nil {
+		if errors.Is(err, db.ErrNotFound) {
+			return ErrVMNotFound
+		}
+
+		logger.Error("Failed to get VM from database for updating", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	if vm.Name == name && vm.IncludeGlobalSSHKeys == includeGlobalSSHKeys && vm.UpgradePackages == upgradePackages {
+		return nil
+	}
+
+	if vm.Status != string(VMStatusStopped) {
+		return ErrInvalidVMState
+	}
+
+	if vm.Name != name {
+		var exists bool
+		if vm.OwnerType == "Group" {
+			exists, err = db.ExistsVMWithGroupIDAndName(vm.OwnerID, name)
+		} else {
+			exists, err = db.ExistsVMWithUserIDAndName(vm.OwnerID, name)
+		}
+
+		if err != nil {
+			logger.Error("Failed to check if VM name exists", "vmID", vmid, "error", err)
+
+			return err
+		} else if exists {
+			return errors.Join(ErrInvalidVMParam, errors.New("vm name already exists"))
+		}
+	}
+
+	updated, err := db.UpdateVMIfStatus(vmid, string(VMStatusStopped), name, includeGlobalSSHKeys, upgradePackages, string(VMStatusPreConfiguring))
+	if err != nil {
+		logger.Error("Failed to update VM in database", "vmID", vmid, "error", err)
+
+		return err
+	}
+
+	if !updated {
+		return ErrInvalidVMState
 	}
 
 	return nil

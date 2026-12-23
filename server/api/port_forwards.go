@@ -2,7 +2,6 @@ package api
 
 import (
 	"encoding/json"
-	"log/slog"
 	"net/http"
 	"net/netip"
 	"strconv"
@@ -318,18 +317,9 @@ func approvePortForward(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var l *slog.Logger
-
-	if pf.OwnerType == "Group" {
-		err = notify.SendPortForwardNotificationToGroup(pf.OwnerID, *pf)
-		l = logger.With("groupID", pf.OwnerID)
-	} else {
-		err = notify.SendPortForwardNotification(pf.OwnerID, *pf)
-		l = logger.With("userID", pf.OwnerID)
-	}
-
+	err = notify.SendPortForwardNotification(pf)
 	if err != nil {
-		l.Error("Failed to send port forward notification", "pfID", portForwardID, "error", err)
+		logger.Error("Failed to send port forward notification", "pfID", portForwardID, "ownerType", pf.OwnerType, "ownerID", pf.OwnerID, "error", err)
 	}
 }
 

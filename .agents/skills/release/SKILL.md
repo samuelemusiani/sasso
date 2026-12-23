@@ -26,7 +26,13 @@ The version is not stored in any file: the binaries take it from
    git tag -s vX.Y.Z -m "version vX.Y.Z"
    ```
 4. **Push** `main` and the tag: `git push origin main vX.Y.Z`.
-5. **Publish** the release notes, titled `vX.Y.Z`:
+5. **Bring `develop` to `main`'s merge commit** (a fast-forward) and push it:
+   ```sh
+   git switch develop
+   git merge --ff-only main
+   git push origin develop
+   ```
+6. **Publish** the release notes, titled `vX.Y.Z`:
    `gh release create vX.Y.Z --title vX.Y.Z --notes-file <notes>`.
    Attach upgrade instructions, if any, as an extra argument.
 
@@ -36,10 +42,12 @@ Keep the notes as short as possible: they are read faster than a long text.
 One line per change where it fits, and only what matters to whoever runs Sasso.
 
 - Start with `# Sasso vX.Y.Z` and one sentence that sums up the release.
-- Follow with a quote block on upgrading: whether the database, the
-  configuration or Proxmox need changes, and whether server, router and VPN
-  must be upgraded together. Manual steps go in an attached
-  `UPGRADE-from-vA.B.C.md`, numbered in the order they must be done.
+- Follow with a quote block on upgrading only when there are breaking changes
+  or manual steps: whether the database, the configuration or Proxmox need
+  changes, and whether server, router and VPN must be upgraded together.
+  Manual steps go in an attached `UPGRADE-from-vA.B.C.md`, numbered in the
+  order they must be done. Otherwise leave the block out: don't write that
+  nothing needs changing or which components can stay on the old version.
 - Use only the sections that apply, in this order: `## Breaking changes`,
   `## Features`, `## Bug fixes`. Leave out internal changes (refactoring,
   lint, tests, agent instructions) and dependency updates.

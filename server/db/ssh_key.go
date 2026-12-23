@@ -22,7 +22,7 @@ type SSHKey struct {
 func GetSSHKeysByUserID(userID uint) ([]SSHKey, error) {
 	var keys []SSHKey
 
-	result := db.Where("user_id = ? AND global = false", userID).Find(&keys)
+	result := db.Where("user_id = ? AND global = false", userID).Order("id ASC").Find(&keys)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get SSH keys by user ID: %w", result.Error)
 	}
@@ -33,7 +33,7 @@ func GetSSHKeysByUserID(userID uint) ([]SSHKey, error) {
 func GetGlobalSSHKeys() ([]SSHKey, error) {
 	var keys []SSHKey
 
-	result := db.Where("global = true").Find(&keys)
+	result := db.Where("global = true").Order("id ASC").Find(&keys)
 	if result.Error != nil {
 		return nil, fmt.Errorf("failed to get global SSH keys: %w", result.Error)
 	}

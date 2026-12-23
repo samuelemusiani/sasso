@@ -7,6 +7,7 @@ export interface VM {
   status: string
   lifetime: string
   include_global_ssh_keys: boolean
+  upgrade_packages: boolean
   notes: string
 
   group_id?: number
@@ -202,6 +203,7 @@ export interface Settings {
   mail_ssh_keys_changed_on_vm_notification: boolean
   mail_user_invitation_notification: boolean
   mail_user_removal_from_group_notification: boolean
+  mail_lifetime_of_vm_expired_notification: boolean
 
   telegram_port_forward_notification: boolean
   telegram_vm_status_update_notification: boolean
@@ -212,6 +214,7 @@ export interface Settings {
   telegram_ssh_keys_changed_on_vm_notification: boolean
   telegram_user_invitation_notification: boolean
   telegram_user_removal_from_group_notification: boolean
+  telegram_lifetime_of_vm_expired_notification: boolean
 }
 
 export interface Template {

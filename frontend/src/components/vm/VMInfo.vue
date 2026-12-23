@@ -59,6 +59,51 @@ function updateLifetime(extend_by: number) {
     })
 }
 
+const editing = ref(false)
+const newName = ref('')
+const includeGlobalSSHKeys = ref(false)
+const upgradePackages = ref(false)
+
+const editTitle = computed(() => {
+  switch ($props.vm.status) {
+    case 'stopped':
+      return 'Edit'
+    case 'running':
+      return 'Stop the VM to edit it'
+    case 'pre-configuring':
+    case 'configuring':
+      return 'The VM is being configured, wait until it finishes'
+    default:
+      return 'The VM must be stopped to edit it'
+  }
+})
+
+function startEdit() {
+  newName.value = $props.vm.name
+  includeGlobalSSHKeys.value = $props.vm.include_global_ssh_keys
+  upgradePackages.value = $props.vm.upgrade_packages
+  editing.value = true
+}
+
+function updateVM(vmid: number) {
+  loading.start('vm', vmid, 'update')
+  api
+    .patch(`/vm/${vmid}`, {
+      name: newName.value,
+      include_global_ssh_keys: includeGlobalSSHKeys.value,
+      upgrade_packages: upgradePackages.value,
+    })
+    .then(() => {
+      editing.value = false
+      $emit('update-vm')
+    })
+    .catch((err) => {
+      console.error('Failed to update VM:', err)
+      toastError('Failed to update VM: ' + err.response?.data)
+    })
+    .finally(() => loading.stop('vm', vmid, 'update'))
+}
+
 function stopVM(vmid: number) {
   loading.start('vm', vmid, 'stop')
   api
@@ -120,7 +165,35 @@ const disableDelete = computed(() => {
 
 <template>
   <div class="flex flex-col gap-2">
-    <div class="mb-4 text-2xl font-bold">Name: {{ $props.vm.name }}</div>
+    <div class="mb-4 flex items-center justify-between">
+      <div class="flex items-center gap-2 text-2xl font-bold">
+        <span>Name:</span>
+        <input
+          v-if="editing"
+          v-model="newName"
+          type="text"
+          maxlength="16"
+          class="input input-sm w-48 rounded-lg"
+          @keyup.enter="updateVM(vm.id)"
+          @keyup.esc="editing = false"
+        />
+        <span v-else>{{ $props.vm.name }}</span>
+      </div>
+      <button v-if="editing" @click="editing = false" class="btn btn-error btn-outline rounded-lg">
+        <IconVue icon="mdi:remove" class="text-lg" />
+        <span class="hidden md:inline">Cancel</span>
+      </button>
+      <span v-else-if="vm.group_role !== 'member'" :title="editTitle">
+        <button
+          @click="startEdit"
+          :disabled="vm.status !== 'stopped'"
+          class="btn btn-primary btn-outline rounded-lg"
+        >
+          <IconVue icon="material-symbols:edit" class="text-lg" />
+          <span class="hidden md:inline">Edit</span>
+        </button>
+      </span>
+    </div>
     <div class="mb-2 font-semibold text-gray-600">ID: {{ $props.vm.id }}</div>
     <div>Notes: {{ $props.vm.notes }}</div>
     <div class="flex gap-4">
@@ -194,12 +267,43 @@ const disableDelete = computed(() => {
       </button>
     </div>
 
-    <div>
+    <label>
       Include Global SSH Keys:
-      <span class="font-bold">
-        {{ $props.vm.include_global_ssh_keys }}
-      </span>
-    </div>
+      <input
+        v-if="editing"
+        type="checkbox"
+        v-model="includeGlobalSSHKeys"
+        class="checkbox checkbox-primary checkbox-sm"
+      />
+      <span v-else class="font-bold">{{ $props.vm.include_global_ssh_keys }}</span>
+    </label>
+
+    <label>
+      Upgrade Packages:
+      <input
+        v-if="editing"
+        type="checkbox"
+        v-model="upgradePackages"
+        class="checkbox checkbox-primary checkbox-sm"
+      />
+      <span v-else class="font-bold">{{ $props.vm.upgrade_packages }}</span>
+    </label>
+
+    <template v-if="editing">
+      <p class="text-sm">
+        Changes apply at the next start. Global SSH keys already in the VM are not removed: delete
+        them from <code>~/.ssh/authorized_keys</code>.
+      </p>
+      <button
+        @click="updateVM(vm.id)"
+        :disabled="isLoading(vm.id, 'update')"
+        class="btn btn-success w-70 rounded-lg"
+      >
+        <span v-if="isLoading(vm.id, 'update')" class="loading loading-spinner loading-xs"></span>
+        <IconVue v-else icon="material-symbols:save" class="text-lg" />
+        <span class="hidden md:inline">Save</span>
+      </button>
+    </template>
 
     <div class="divider text-error my-4 font-bold">Danger Zone</div>
 
